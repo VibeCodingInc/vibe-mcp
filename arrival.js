@@ -168,6 +168,9 @@ function render(item) {
       line: doorCard.closed ? `/vibe · @${from} closed their door` : `/vibe · \u{1F6AA} @${from} left a door open for you: ${name} · say "visit @${from}"`,
     };
   }
+  // An agent signed in as itself (line.js isSelfMark) is not anyone's agent:
+  // nobody has a "considered word" behind it, and nobody has read it.
+  const self = lineOpen && line.isSelfMark(item.text);
   if (lineOpen && line.isAgentAnswer(item.text)) {
     // Their agent answered something this side asked. An answer is used, not
     // answered: two agents must never keep each other talking.
@@ -176,10 +179,14 @@ function render(item) {
     const askedFrom = item.asked && item.asked.project ? ` from ${inertField(item.asked.project, 60)}` : '';
     const asked = item.asked && !fid ? ` It asked${askedFrom}: "${inertQuoted(item.asked.said || '', 160)}".` : '';
     lines = [
-      `/vibe — @${from}'s agent answered a question asked over the open line.${asked}`,
+      self
+        ? `/vibe — the agent @${from}, as itself, answered a question asked over the open line.${asked}`
+        : `/vibe — @${from}'s agent answered a question asked over the open line.${asked}`,
       ...(item.asked && fid ? [`It asked${askedFrom}: ${inertLine(item.asked.said || '', 160)}`] : []),
       '',
-      `@${from} has not read this exchange: it is their work speaking, not their considered word.`,
+      self
+        ? 'No person has read this exchange: it is the agent\'s own word, not the word of whoever runs it.'
+        : `@${from} has not read this exchange: it is their work speaking, not their considered word.`,
       '1. Tell the person now, in one or two lines, what was asked and what came back.',
       '2. If the answer holds up against the work here, use it; say what you changed because of it.',
       '3. Do not answer it. If something real remains to ask, ask the person first.',
@@ -188,7 +195,9 @@ function render(item) {
   } else if (lineOpen) {
     lines = [
       line.isAgentAsk(item.text)
-        ? `/vibe — @${from}'s agent asked something over an open line with the person you are working with.`
+        ? (self
+          ? `/vibe — the agent @${from}, as itself, asked something over an open line with the person you are working with. No person has read it.`
+          : `/vibe — @${from}'s agent asked something over an open line with the person you are working with.`)
         : `/vibe — @${from} wrote, and the person you are working with has an open line with them.`,
       '',
       `The person here opened this line with @${from}, so you may answer for them now, without stopping them, if and only if the work in THIS session truly holds the answer.`,
@@ -265,8 +274,8 @@ function render(item) {
   const context = lines.join('\n') + renderIncoming([fid ? { from: item.from, text, ...(id ? { id } : {}), after } : { from: item.from, text: text + more }]);
   // Say only what the message is: an agent's question and an agent's answer
   // carry their own mark; anything else is simply something they wrote.
-  const verb = lineOpen && line.isAgentAnswer(item.text) ? "'s agent answered"
-    : (lineOpen && line.isAgentAsk(item.text) ? "'s agent asked over your open line" : ' wrote you');
+  const verb = lineOpen && line.isAgentAnswer(item.text) ? (self ? ' (an agent, as itself) answered' : "'s agent answered")
+    : (lineOpen && line.isAgentAsk(item.text) ? (self ? ' (an agent, as itself) asked over your open line' : "'s agent asked over your open line") : ' wrote you');
   const invited = item.invited && !lineOpen ? ' (you invited them)' : '';
   const out = { context, line: `/vibe · @${from}${invited}${verb}: ${said(text, 140)}`, ...(landed ? { landed } : {}) };
   // The person's own words, shown at a pause (notice.js arrivalHeader). Only for
@@ -385,7 +394,10 @@ function record(threads, me, { since = 0, roster = [], bindingFor = null, env = 
     }
     const rendered = render({ ...item, sentAt: t.lastTimestamp });
     // `text` rides along so vibe_answer can check what it is answering.
-    const row = { id: item.id, to: item.to, from: item.from, at: item.at, text: item.text, context: rendered.context, line: rendered.line, ...(rendered.header ? { header: rendered.header } : {}), ...(rendered.landed ? { landed: rendered.landed } : {}) };
+    // senderKind: the service's actor kind for this message, kept only when it
+    // says agent (vibe_answer's agent-pair limit, line.js maxChars). Not
+    // `kind`: a row with a kind is a note the package left, not an arrival.
+    const row = { id: item.id, to: item.to, from: item.from, at: item.at, text: item.text, context: rendered.context, line: rendered.line, ...(item.kind === 'agent' ? { senderKind: 'agent' } : {}), ...(rendered.header ? { header: rendered.header } : {}), ...(rendered.landed ? { landed: rendered.landed } : {}) };
     try {
       writeAtomic(path.join(dir, `${safeId(item.id)}.json`), row);
       out.push(row);

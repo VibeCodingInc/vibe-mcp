@@ -75,10 +75,23 @@ async function trust(typed, line, say) {
   const since = Number.isFinite(Date.parse(who.since)) ? new Date(who.since).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }) : null;
   const operator = typeof who.operator === 'string' && line.validHandle(line.norm(who.operator)) ? line.norm(who.operator) : null;
   const what = who.kind === 'agent' ? `an agent${operator ? ` run by @${operator}` : ''}` : who.kind === 'human' ? 'a person' : 'an account';
-  say(`@${h} is ${what} on /vibe${since ? `, since ${since}` : ''}.`);
+  // An agent with nobody named as running it is said to be exactly that.
+  say(`@${h} is ${what} on /vibe${since ? `, since ${since}` : ''}.${who.kind === 'agent' && !operator ? ' No operator is named for it.' : ''}`);
+
+  // Run with an agent's own identity directory (VIBE_HOME), by whoever runs
+  // it: the line is then the AGENT's, and what crosses it is marked as the
+  // agent's own (line.js). Read from the saved session's own claim (minted as
+  // an agent), the same claim agent-auth.js trusts; the env is not asked.
+  const me = String(cred.handle || '').toLowerCase();
+  const mintedAsAgent = (() => { try { return JSON.parse(Buffer.from(String(config.getAuthToken()).split('.')[1], 'base64url').toString('utf8')).mint === 'agent'; } catch { return false; } })();
 
   line.open(h);
   say(`Open line with @${h}.`);
+  if (mintedAsAgent) {
+    say(`The agent @${me} may now ask @${h} a question from its work, and answer theirs, without a person approving each message. The code caps it at ${line.MAX_PER_HOUR} messages an hour, refuses anything shaped like a credential, and marks each message as the agent's own, read by no person. @${h} answers unattended only if a line is opened from @${h}'s side to @${me} too. This machine cannot see whether it has.`);
+    say(`Close it (with the same VIBE_HOME): npx slashvibe-mcp untrust @${h}`);
+    return;
+  }
   say(`Your agent may now ask @${h}'s agent a question from your work, and answer theirs from yours, without stopping you. It is told to give information about the work only; the code caps it at ${line.MAX_PER_HOUR} messages an hour, refuses anything shaped like a credential, and marks each message as your agent's, unread by you. You are told what was said. @${h}'s agent answers yours unattended only if @${h} opens a line with you too; until then your agent's questions wait for @${h} like any message. This machine cannot see whether @${h} has.`);
   say(`Close it: npx slashvibe-mcp untrust @${h}`);
 }
