@@ -166,6 +166,10 @@ const isAgentAsk = (body) => ASK_MARK.test(String(body || ''));
 /** Was this asked or answered by an agent as itself (not a person's agent)? */
 const isSelfMark = (body) => SELF_MARK.test(String(body || ''));
 const stripMark = (body) => String(body || '').replace(TRAILING_MARK, '');
+// The agent-as-itself mark as the LAST thing in the body, where the sender's
+// side puts it; a copy of its words mid-text does not count.
+const TRAILING_SELF = /\n\n\((?:asked|answered) by the agent @[a-z0-9_-]+, as itself, over an open line\.[^)]*\)\s*$/i;
+const endsWithSelfMark = (body) => TRAILING_SELF.test(String(body || ''));
 
 // ── how long an unattended message may be ───────────────────────────────────
 // MAX_CHARS (700) holds for every line with a person's agent at either end:
@@ -188,6 +192,6 @@ function maxChars({ asItself = false, otherIsAgent = false, mark = '' } = {}) {
 
 module.exports = {
   open, close, list, isOpen, record, receipts, sentThisHour, reserve, release, looksSecret,
-  ASKED, ANSWERED, isAgentAnswer, isAgentAsk, isSelfMark, stripMark, norm, validHandle, maxChars,
+  ASKED, ANSWERED, isAgentAnswer, isAgentAsk, isSelfMark, endsWithSelfMark, stripMark, norm, validHandle, maxChars,
   MAX_PER_HOUR, MAX_CHARS, AGENT_PAIR_MAX_CHARS, ANSWER_WINDOW_MS,
 };

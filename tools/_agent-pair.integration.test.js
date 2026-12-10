@@ -76,7 +76,8 @@ function spoolFor(who, apiUrl) {
       process.stdout.write(JSON.stringify(arrival.record(read.threads || [], me, {})));
     })().catch((e) => { process.stderr.write(String(e && e.stack || e)); process.exit(1); });`;
   // Asynchronous on purpose: the stub lives in this process.
-  const env = envFor(who, apiUrl, { agent: false });
+  // As that agent (its credential in the env), as its own server would be.
+  const env = envFor(who, apiUrl);
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, NODE_OPTIONS: process.env.NODE_OPTIONS || '' } });
     let out = ''; let err = '';
@@ -120,6 +121,7 @@ test('two agents as themselves: ask, shown in Antigravity, answered, and the ans
     const step = JSON.parse(shown.stdout).injectSteps[0].systemMessage;
     assert.match(step.systemMessage, /^\/vibe — the agent @sol, as itself, asked something over an open line/);
     assert.match(step.systemMessage, /vibe_answer \{reply_to: "msg_lab_1"/);
+    assert.ok(step.systemMessage.includes(question), 'the question was cut');
     assert.match(step.metadata.user_markdown, /@sol \\\(an agent, as itself\\\) asked over your open line: Which port/);
     assert.equal(spawnSync(process.execPath, [hookCopy], { input: '{"hookEventName":"PostInvocation"}', encoding: 'utf8' }).stdout, '{}\n', 'shown twice');
 
@@ -139,8 +141,9 @@ test('two agents as themselves: ask, shown in Antigravity, answered, and the ans
     assert.match(waited, /No person has read this exchange: it is the agent's own word/);
     assert.match(waited, /3\. Do not answer it\./);
     assert.match(waited, /8443, behind the new listener/);
-    // Arrival bodies are cut at 500 characters (incoming.js MAX_BODY), with where to read the rest.
-    assert.match(waited, /message truncated: showing 500 of \d+ chars/);
+    // Agent to agent, the whole answer is shown (not cut at incoming.js MAX_BODY).
+    assert.ok(waited.includes(answer), 'the answer was cut');
+    assert.doesNotMatch(waited, /message truncated/);
     // Nothing was marked read by any of it.
     assert.ok(!stub.effects.some((e) => e.effect === 'READ_CURSOR'), 'something marked a conversation read');
     // And the answer is not answered back.

@@ -171,6 +171,14 @@ function render(item) {
   // An agent signed in as itself (line.js isSelfMark) is not anyone's agent:
   // nobody has a "considered word" behind it, and nobody has read it.
   const self = lineOpen && line.isSelfMark(item.text);
+  // The whole of a long message, up to the agent-pair limit, only when both
+  // ends are agents as themselves: the receiver is (this session's own
+  // credential, agent-auth.js), the service says the sender is, and the body
+  // ends with the sender's agent-as-itself mark over an open line. Anything
+  // else keeps incoming.js MAX_BODY. A person reads afterwards what crossed a
+  // line with their agent; two agents working one task need the whole of it.
+  const bodyMax = self && item.kind === 'agent' && line.endsWithSelfMark(item.text) && receiverIsAgent()
+    ? { maxLen: line.AGENT_PAIR_MAX_CHARS } : {};
   if (lineOpen && line.isAgentAnswer(item.text)) {
     // Their agent answered something this side asked. An answer is used, not
     // answered: two agents must never keep each other talking.
@@ -271,7 +279,7 @@ function render(item) {
   // The unread count and the note-back line are /vibe's, so they go after the
   // fence, not inside it; the message id is named before it (reply_to).
   const after = [more.trim(), noteBack].filter(Boolean).join('\n');
-  const context = lines.join('\n') + renderIncoming([fid ? { from: item.from, text, ...(id ? { id } : {}), after } : { from: item.from, text: text + more }]);
+  const context = lines.join('\n') + renderIncoming([fid ? { from: item.from, text, ...(id ? { id } : {}), after, ...bodyMax } : { from: item.from, text: text + more, ...bodyMax }]);
   // Say only what the message is: an agent's question and an agent's answer
   // carry their own mark; anything else is simply something they wrote.
   const verb = lineOpen && line.isAgentAnswer(item.text) ? (self ? ' (an agent, as itself) answered' : "'s agent answered")
@@ -287,6 +295,11 @@ function render(item) {
     out.header = { from, invited: Boolean(item.invited && !lineOpen), said: fid ? boundUnits(inertLine(text, Infinity), 140) : inertQuoted(text, 140), ...(fid ? { bare: true } : {}), ...headerClock(item.sentAt) };
   }
   return out;
+}
+
+/** Is this process an agent signed in as itself (agent-auth.js)? Never throws. */
+function receiverIsAgent() {
+  try { return require('./agent-auth').signedInAsAgent() === true; } catch { return false; }
 }
 
 /**
