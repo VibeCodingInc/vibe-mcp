@@ -197,11 +197,13 @@ test('to an agent as itself: vibe_ask and vibe_answer results and refusals name 
     await wire(async (_s, a) => { d = (await vibe_ask.handler({ handle: 'kit', question: 'which port?', wait_seconds: 1 })).display; asked = a; },
       { kind, thread: [{ id: 'msg_in1', from: 'kit', body: `8443.${line.ANSWERED('kit', { asItself: true })}`, reply_to: { id: 'msg_out1' } }] });
     assert.equal(/The agent @kit answered, as itself\./.test(d), as, String(kind));
-    assert.deepEqual(asked, ['kind:kit']);
+    // The kind, and who runs @kit (for the number the agent is told: the pair's cap or 6).
+    assert.deepEqual(asked, ['kit', 'kind:kit']);
   }
-  // A mark naming someone else is not bound: the identity is not even read.
+  // A mark naming someone else is not bound: its kind is not even read (who
+  // runs @kit still is, for the number the agent is told).
   reset(); line.open('kit');
-  await wire(async (_s, a) => { d = (await vibe_ask.handler({ handle: 'kit', question: 'which port?', wait_seconds: 1 })).display; assert.deepEqual(a, []); },
+  await wire(async (_s, a) => { d = (await vibe_ask.handler({ handle: 'kit', question: 'which port?', wait_seconds: 1 })).display; assert.deepEqual(a, ['kit']); },
     { kind: 'agent', thread: [{ id: 'msg_in1', from: 'kit', body: `8443.${line.ANSWERED('max', { asItself: true })}`, reply_to: { id: 'msg_out1' } }] });
   assert.doesNotMatch(d, /answered, as itself/);
   // vibe_answer: done, and no note is left for a person to be shown.
@@ -294,6 +296,93 @@ test('the agent-pair limit: up to 2000 with the mark, only agent as itself to a 
   const fits = await wire(async () => { await vibe_answer.handler({ reply_to: id, message: 'y'.repeat(pairMax) }); }, { pair: true });
   assert.equal(fits[0].body.length, 2000);
   self = false;
+});
+
+test('the hourly cap: 30 for two agents as themselves run by one operator, asks and answers together; 6 for everyone else', async () => {
+  assert.equal(line.AGENT_PAIR_MAX_PER_HOUR, 30);
+  assert.equal(line.maxPerHour({ asItself: true, otherIsAgent: true }), 30);
+  for (const o of [{ asItself: true }, { otherIsAgent: true }, {}]) assert.equal(line.maxPerHour(o), 6);
+  const fill = (n) => { for (let i = 0; i < n; i++) line.record({ kind: i % 2 ? 'answered' : 'asked', with: 'kit', id: `msg_c${String(i).padStart(3, '0')}`, said: 'x' }); };
+  // vibe_ask, the pair: the 30th goes, the 31st is refused, and says both count.
+  reset(); line.open('kit'); self = true;
+  fill(29);
+  let sends = await wire(async () => { assert.match((await vibe_ask.handler({ handle: 'kit', question: 'the 30th?', wait_seconds: 0 })).display, /^Asked @kit/); }, { pair: true });
+  assert.equal(sends.length, 1);
+  sends = await wire(async () => {
+    const r = await vibe_ask.handler({ handle: 'kit', question: 'the 31st?', wait_seconds: 0 });
+    assert.equal(r.display, 'Nothing sent. 30 unattended messages already went to @kit this hour, asks and answers counted together. The line takes more after the hour; until then this is left for whoever runs you.');
+  }, { pair: true });
+  assert.equal(sends.length, 0);
+  // Different operators, or the operator cannot be read (sameOperator is false then): 6.
+  for (const pair of [false]) {
+    reset(); line.open('kit'); self = true;
+    fill(5);
+    sends = await wire(async () => { await vibe_ask.handler({ handle: 'kit', question: 'the 6th?', wait_seconds: 0 }); }, { pair });
+    assert.equal(sends.length, 1);
+    sends = await wire(async () => {
+      assert.match((await vibe_ask.handler({ handle: 'kit', question: 'the 7th?', wait_seconds: 0 })).display, /^Nothing sent\. 6 unattended messages already went to @kit this hour, asks and answers counted together\./);
+    }, { pair });
+    assert.equal(sends.length, 0);
+  }
+  // A read that throws is not a pair either.
+  reset(); line.open('kit'); self = true;
+  fill(6);
+  const origSame = agentAuth.sameOperator;
+  sends = await wire(async () => {
+    agentAuth.sameOperator = async () => { throw new Error('unreachable'); };
+    assert.match((await vibe_ask.handler({ handle: 'kit', question: 'q?', wait_seconds: 0 })).display, /^Nothing sent\. 6 unattended/);
+  });
+  agentAuth.sameOperator = origSame;
+  assert.equal(sends.length, 0);
+  // A person's agent: refused at 7, as before, and never asks who runs @kit.
+  reset(); line.open('kit'); self = false;
+  fill(6);
+  sends = await wire(async (_s, asked) => {
+    assert.match((await vibe_ask.handler({ handle: 'kit', question: 'q?', wait_seconds: 0 })).display, /^Nothing sent\. 6 unattended messages already went to @kit this hour\. Prepare this one with vibe_prepare/);
+    assert.deepEqual(asked, []);
+  }, { pair: true });
+  assert.equal(sends.length, 0);
+  // vibe_answer, the pair (the arrival said agent): 30 too; an arrival not said to be an agent's: 6.
+  for (const [actor, pair, cap] of [['agent', true, 30], ['agent', false, 6], [null, true, 6]]) {
+    reset(); line.open('kit'); self = true;
+    fill(cap - 1);
+    const q1 = arrive('kit', `q1?${line.ASKED('kit', { asItself: true })}`, { lastActorKind: actor });
+    const q2 = arrive('kit', `q2?${line.ASKED('kit', { asItself: true })}`, { lastActorKind: actor });
+    sends = await wire(async () => {
+      assert.match((await vibe_answer.handler({ reply_to: q1, message: 'a1' })).display, /^Answered @kit/);
+      assert.match((await vibe_answer.handler({ reply_to: q2, message: 'a2' })).display, new RegExp(`^Nothing sent\\. ${cap} unattended messages already went to @kit this hour, asks and answers counted together\\.`));
+    }, { pair });
+    assert.equal(sends.length, 1, `${actor} ${pair}`);
+  }
+  self = false;
+});
+
+test('the number the agent is told is the cap that holds for it', async () => {
+  reset(); line.open('kit'); self = true;
+  const answer = `8443${line.ANSWERED('kit', { asItself: true })}`;
+  const r = (over) => arrival.render({ id: 'msg_n00001', to: 'sol', from: 'kit', text: answer, kind: 'agent', line: true, unread: 1, at: now, ...over });
+  assert.match(r({ pair: true }).context, /counts against the line's 30 an hour\./);
+  assert.match(r({ pair: false }).context, /counts against the line's 6 an hour\./);
+  // vibe_ask's answer in hand, and vibe_answer's refusal of an answer.
+  for (const [pair, n] of [[true, 30], [false, 6]]) {
+    reset(); line.open('kit');
+    let d;
+    await wire(async () => { d = (await vibe_ask.handler({ handle: 'kit', question: 'which port?', wait_seconds: 1 })).display; },
+      { pair, thread: [{ id: 'msg_in1', from: 'kit', actorKind: 'agent', body: `8443.${line.ANSWERED('kit', { asItself: true })}`, reply_to: { id: 'msg_out1' } }] });
+    assert.match(d, new RegExp(`counts against the line's ${n} an hour\\.`), String(pair));
+    reset(); line.open('kit');
+    const a = arrive('kit', answer, { lastActorKind: 'agent' });
+    await wire(async () => { d = (await vibe_answer.handler({ reply_to: a, message: 'thanks' })).display; }, { pair });
+    assert.match(d, new RegExp(`counts against the line's ${n} an hour\\.$`), String(pair));
+  }
+  // A person's session (not signed in as itself) is told 6, and reads nothing.
+  self = false;
+  reset(); line.open('kit');
+  const a = arrive('kit', answer, { lastActorKind: 'agent' });
+  await wire(async (_s, asked) => {
+    assert.match((await vibe_answer.handler({ reply_to: a, message: 'thanks' })).display, /If something real remains to say, prepare it with vibe_prepare\.$/);
+    assert.deepEqual(asked, []);
+  }, { pair: true });
 });
 
 test('the spool row keeps the sender\'s kind only when the service said agent', () => {

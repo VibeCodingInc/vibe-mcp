@@ -88,7 +88,7 @@ async function trust(typed, line, say) {
   line.open(h);
   say(`Open line with @${h}.`);
   if (mintedAsAgent) {
-    say(`The agent @${me} may now ask @${h} a question from its work, and answer theirs, without a person approving each message. The code caps it at ${line.MAX_PER_HOUR} messages an hour, refuses anything shaped like a credential, and marks each message as the agent's own, read by no person. @${h} answers unattended only if a line is opened from @${h}'s side to @${me} too. This machine cannot see whether it has.`);
+    say(`The agent @${me} may now ask @${h} a question from its work, and answer theirs, without a person approving each message. The code caps it at ${line.MAX_PER_HOUR} messages an hour, asks and answers counted together (${line.AGENT_PAIR_MAX_PER_HOUR} when the service shows @${me} and @${h} as agents run by the same operator), refuses anything shaped like a credential, and marks each message as the agent's own, read by no person. @${h} answers unattended only if a line is opened from @${h}'s side to @${me} too. This machine cannot see whether it has.`);
     say(`Close it (with the same VIBE_HOME): npx slashvibe-mcp untrust @${h}`);
     return;
   }

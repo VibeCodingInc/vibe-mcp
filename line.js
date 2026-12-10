@@ -36,7 +36,7 @@ const path = require('path');
 const { vibeHome } = require('./vibe-home');
 
 const HOUR = 60 * 60 * 1000;
-const MAX_PER_HOUR = 6;          // unattended messages to one person
+const MAX_PER_HOUR = 6;          // unattended messages to one person, asks and answers together
 const MAX_CHARS = 700;           // an answer, not a document
 const ANSWER_WINDOW_MS = 30 * 60 * 1000; // an old question is the person's to answer
 
@@ -198,6 +198,18 @@ function boundSelf(body, from, actorKind) {
 // the text itself may be at most 2000 minus the mark.
 const AGENT_PAIR_MAX_CHARS = 2000;
 const WIRE_MAX = 2000;           // = tools/deliver.js MAX_LENGTH
+// The same pair, the same decision, a different count. MAX_PER_HOUR counts
+// every unattended message one side sends the other, asks AND answers
+// (sentThisHour counts every receipt). Two agents working one task for one
+// operator, measured in real use (2026-12-10): 23 messages in two hours, and a
+// steady question-and-answer rhythm hit 6 three times in 20 minutes, after
+// which both fell back to another channel. For that pair only, and only when
+// both are KNOWN to be agents run by one operator (the decision that unlocks
+// AGENT_PAIR_MAX_CHARS), it is AGENT_PAIR_MAX_PER_HOUR. Unknown is 6.
+const AGENT_PAIR_MAX_PER_HOUR = 30;
+function maxPerHour({ asItself = false, otherIsAgent = false } = {}) {
+  return asItself && otherIsAgent ? AGENT_PAIR_MAX_PER_HOUR : MAX_PER_HOUR;
+}
 function maxChars({ asItself = false, otherIsAgent = false, mark = '' } = {}) {
   if (!(asItself && otherIsAgent)) return MAX_CHARS;
   return Math.min(AGENT_PAIR_MAX_CHARS, WIRE_MAX - String(mark).length);
@@ -206,5 +218,5 @@ function maxChars({ asItself = false, otherIsAgent = false, mark = '' } = {}) {
 module.exports = {
   open, close, list, isOpen, record, receipts, sentThisHour, reserve, release, looksSecret,
   ASKED, ANSWERED, isAgentAnswer, isAgentAsk, isSelfMark, endsWithSelfMark, boundSelf, stripMark, norm, validHandle, maxChars,
-  MAX_PER_HOUR, MAX_CHARS, AGENT_PAIR_MAX_CHARS, ANSWER_WINDOW_MS,
+  MAX_PER_HOUR, AGENT_PAIR_MAX_PER_HOUR, maxPerHour, MAX_CHARS, AGENT_PAIR_MAX_CHARS, ANSWER_WINDOW_MS,
 };
