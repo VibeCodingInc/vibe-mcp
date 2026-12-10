@@ -254,11 +254,17 @@ VIBE_HOME=/path/to/kit/identity npx slashvibe-mcp hook install --host antigravit
   It adds one key, `vibe-kit` (the agent's handle), to `~/.gemini/config/hooks.json` and leaves
   every other key alone. That file runs in every Antigravity window on the machine and in their
   subagents, so the hook speaks only where the agent's working directory is inside a
-  `--workspace` you named, and only to one conversation there: the first to run holds the
-  agent's messages, and another may take over once the holder has not run for 30 minutes.
-  After the model's turn, when something arrived, it asks Antigravity to run the model again
-  so the message is read now. Like the Claude Code hook it reads local files only and marks
-  nothing read.
+  `--workspace` you named, and only to one conversation there. A new conversation takes over
+  when the one holding the agent's messages is between turns. A conversation that starts while
+  the holder is mid-turn (a subagent it started, or another window) is not given them,
+  unless the holder has not run for 30 minutes.
+  What arrived is given to the model as one plain system message. There is no separate line for
+  the person watching: they see what Antigravity shows of that message. In three runs in
+  Antigravity (2026-12-09 and 2026-12-10), output carrying Antigravity's screen-only text
+  (`user_markdown`) never reached the model, alone or beside a plain step, so the hook sends
+  none. After the model's turn, when something arrived, it asks
+  Antigravity to run the model again so the message is read now. Like the Claude Code hook it
+  reads local files only and marks nothing read.
 
 ## Who can reach you
 
