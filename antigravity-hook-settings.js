@@ -19,7 +19,8 @@
  *      window on the machine and in their subagents (its hooks doc), so the
  *      hook speaks only where the agent's cwd or a workspace path is inside one
  *      of these, and only to the one conversation holding the identity (the
- *      hook keeps that record in the same file; see its header);
+ *      hook keeps that in antigravity-holder.json and antigravity-marks/
+ *      beside it; see its header);
  *   3. one key, `vibe-<handle>`, in Antigravity's hooks.json (default directory
  *      ~/.gemini/config, or VIBE_ANTIGRAVITY_CONFIG_DIR), one command under
  *      each of SessionStart, PreInvocation and PostInvocation. That file holds
@@ -189,7 +190,8 @@ function createAntigravityHookManager(options = {}) {
     const none = workspaces === undefined || (Array.isArray(workspaces) && workspaces.length === 0);
     const ws = none && before ? before.workspaces : resolveWorkspaces(workspaces, fileSystem);
     syncCopy(SOURCE, scriptPath(env), fileSystem);
-    const nextState = { workspaces: ws, ...(before && before.holder ? { holder: before.holder } : {}) };
+    // The holder is kept in its own file by the hook (antigravity-holder.json).
+    const nextState = { workspaces: ws };
     const stateChanged = !before || JSON.stringify(before.workspaces) !== JSON.stringify(ws);
     if (stateChanged) writeJson(statePath(env), nextState, 0o600, fileSystem, false);
     const next = { ...current.hooks, [k]: entry(env, node) };
@@ -212,6 +214,8 @@ function createAntigravityHookManager(options = {}) {
     try { fileSystem.unlinkSync(scriptPath(env)); } catch {}
     try { fileSystem.unlinkSync(`${scriptPath(env)}.version`); } catch {}
     try { fileSystem.unlinkSync(statePath(env)); } catch {}
+    try { fileSystem.unlinkSync(path.join(vibeHome(env), 'antigravity-holder.json')); } catch {}
+    try { fileSystem.rmSync(path.join(vibeHome(env), 'antigravity-marks'), { recursive: true, force: true }); } catch {}
     return { ...status(), changed: mine };
   }
 

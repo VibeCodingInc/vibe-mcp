@@ -2,7 +2,10 @@
 // The Antigravity presenter (hooks/antigravity-arrival-hook.cjs) and its
 // installer (antigravity-hook-settings.js). What must hold:
 //   - it speaks Antigravity's hook contract, and is quiet ({}) otherwise;
-//   - it speaks only in a recorded workspace, to one conversation at a time;
+//   - it prints one plain step and no metadata anywhere (measured: any output
+//     with user_markdown in it never reached the model);
+//   - it speaks only in a recorded workspace, to one conversation at a time,
+//     and never to a subagent started while its parent holds the identity;
 //   - a message is shown once per machine, whichever presenter shows it;
 //   - rows that belong to a person's Claude Code session are left for it;
 //   - the pieces it copies from the Claude Code hook stay equal to them;
@@ -13,7 +16,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { spawnSync, spawn } = require('node:child_process');
 
 const ROOT = path.join(__dirname, '..');
 const AG_HOOK = path.join(ROOT, 'hooks', 'antigravity-arrival-hook.cjs');
@@ -36,7 +39,19 @@ function spool(rows, state = { workspaces: [WS] }) {
   for (const r of rows) fs.writeFileSync(path.join(dir, `${r.id}.json`), JSON.stringify({ to: 'kit', from: 'sol', at: Date.now() - 60000 + (n++), context: `ctx ${r.id}`, line: `/vibe · line ${r.id}`, ...r }));
   return dir;
 }
-const stateOf = (dir) => JSON.parse(fs.readFileSync(path.join(dir, '..', 'antigravity.json'), 'utf8'));
+const holderOf = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(dir, '..', ag.HOLDER_NAME), 'utf8')); } catch { return undefined; } };
+const setHolder = (dir, h) => fs.writeFileSync(path.join(dir, '..', ag.HOLDER_NAME), JSON.stringify(h));
+const marksOf = (dir) => { try { return fs.readdirSync(path.join(dir, '..', ag.MARKS_NAME)).map((f) => Buffer.from(f, 'hex').toString('utf8')).sort(); } catch { return []; } };
+// The same hook run as its own process, without waiting: for runs that overlap.
+function runAsync(input, dir) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [AG_HOOK], { env: { PATH: process.env.PATH, VIBE_ARRIVALS_DIR: dir }, stdio: ['pipe', 'pipe', 'ignore'] });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.on('close', () => resolve(out));
+    child.stdin.end(JSON.stringify(input));
+  });
+}
 function runHook(file, input, dir) {
   if (file === AG_HOOK && input && typeof input === 'object' && !Array.isArray(input) && input.hookEventName && !('cwd' in input)) input = { ...IN(input.hookEventName), ...input };
   const out = spawnSync(process.execPath, [file], {
@@ -46,7 +61,7 @@ function runHook(file, input, dir) {
   return { raw: out.stdout, json: (() => { try { return JSON.parse(out.stdout); } catch { return null; } })(), status: out.status };
 }
 
-test('each Antigravity event gets the contract shape: the context for the agent, the person\'s line as user_markdown', () => {
+test('each Antigravity event gets one plain step for the model, and nothing else', () => {
   for (const event of ['SessionStart', 'PreInvocation', 'PostInvocation']) {
     const dir = spool([{ id: 'msg_aa01' }]);
     const r = runHook(AG_HOOK, IN(event), dir);
@@ -55,9 +70,8 @@ test('each Antigravity event gets the contract shape: the context for the agent,
     assert.deepEqual(Object.keys(r.json), event === 'PostInvocation' ? ['injectSteps', 'terminationBehavior'] : ['injectSteps'], event);
     if (event === 'PostInvocation') assert.equal(r.json.terminationBehavior, 'force_continue');
     assert.equal(r.json.injectSteps.length, 1);
-    const step = r.json.injectSteps[0].systemMessage;
-    assert.equal(step.systemMessage, 'ctx msg_aa01');
-    assert.equal(step.metadata.user_markdown, '/vibe · line msg\\_aa01');
+    assert.deepEqual(r.json.injectSteps, [{ systemMessage: { systemMessage: 'ctx msg_aa01' } }]);
+    assert.doesNotMatch(r.raw, /metadata|user_markdown/);
     assert.ok(fs.existsSync(path.join(dir, 'msg_aa01.shown')), 'claimed');
     // Shown once: the next event says nothing.
     assert.equal(runHook(AG_HOOK, { hookEventName: event }, dir).raw, '{}\n');
@@ -90,7 +104,7 @@ test('only in a recorded workspace: another window, no workspace record, or no c
     IN('PreInvocation', { conversationId: 'has space' }),
   ]) assert.equal(runHook(AG_HOOK, input, dir).raw, '{}\n', JSON.stringify(input));
   assert.ok(!fs.existsSync(path.join(dir, 'msg_ws01.shown')));
-  assert.equal(stateOf(dir).holder, undefined, 'a quiet run took the identity');
+  assert.equal(holderOf(dir), undefined, 'a quiet run took the identity');
   // Inside: a subdirectory of the workspace, by cwd or by a workspace path.
   const sub = path.join(WS, 'pkg');
   fs.mkdirSync(sub, { recursive: true });
@@ -101,37 +115,146 @@ test('only in a recorded workspace: another window, no workspace record, or no c
   assert.ok(!fs.existsSync(path.join(none, 'msg_ws02.shown')));
 });
 
-test('one conversation holds the identity; another is quiet until the holder has not run for 30 minutes', () => {
-  const dir = spool([{ id: 'msg_hh01' }, { id: 'msg_hh02' }]);
-  const first = runHook(AG_HOOK, IN('PreInvocation', { conversationId: 'conv-A' }), dir);
-  assert.equal(first.json.injectSteps[0].systemMessage.systemMessage, 'ctx msg_hh01\n\nctx msg_hh02');
-  assert.equal(stateOf(dir).holder.conversationId, 'conv-A');
-  fs.writeFileSync(path.join(dir, 'msg_hh03.json'), JSON.stringify({ at: Date.now(), context: 'ctx msg_hh03', line: 'l' }));
-  // A sibling window or a subagent (its own conversation): quiet, claims nothing.
-  assert.equal(runHook(AG_HOOK, IN('PostInvocation', { conversationId: 'conv-B' }), dir).raw, '{}\n');
-  assert.ok(!fs.existsSync(path.join(dir, 'msg_hh03.shown')));
-  // The holder goes quiet for over 30 minutes: B may take over.
-  const st = stateOf(dir);
-  fs.writeFileSync(path.join(dir, '..', 'antigravity.json'), JSON.stringify({ ...st, holder: { conversationId: 'conv-A', at: Date.now() - ag.HOLD_MS - 1000 } }));
-  assert.equal(runHook(AG_HOOK, IN('PreInvocation', { conversationId: 'conv-B' }), dir).json.injectSteps[0].systemMessage.systemMessage, 'ctx msg_hh03');
-  assert.equal(stateOf(dir).holder.conversationId, 'conv-B');
-  assert.deepEqual(stateOf(dir).workspaces, [WS], 'taking over lost the workspaces');
+test('several rows go into the one plain step; no metadata, no user_markdown anywhere', () => {
+  const dir = spool([{ id: 'msg_pl01' }, { id: 'msg_pl02', line: '/vibe · @sol: ![x](https://example.invalid/p.gif)' }, { id: 'msg_pl03' }]);
+  for (const event of ['SessionStart', 'PostInvocation']) {
+    if (event === 'PostInvocation') for (const id of ['msg_pl04', 'msg_pl05']) fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ at: Date.now(), context: `ctx ${id}`, line: 'l' }));
+    const r = runHook(AG_HOOK, IN(event), dir);
+    assert.equal(r.json.injectSteps.length, 1, event);
+    assert.deepEqual(Object.keys(r.json.injectSteps[0]), ['systemMessage']);
+    assert.deepEqual(Object.keys(r.json.injectSteps[0].systemMessage), ['systemMessage']);
+    assert.doesNotMatch(r.raw, /metadata|user_markdown/, event);
+    assert.equal(r.json.injectSteps[0].systemMessage.systemMessage, event === 'SessionStart' ? 'ctx msg_pl01\n\nctx msg_pl02\n\nctx msg_pl03' : 'ctx msg_pl04\n\nctx msg_pl05');
+  }
 });
 
-test('the holder\'s record is rewritten at most once a minute', () => {
+// ── who holds the identity ──────────────────────────────────────────────────
+
+const P = (ev, extra = {}) => IN(ev, { conversationId: 'parent', ...extra });
+const S = (ev, extra = {}) => IN(ev, { conversationId: 'subagent', ...extra });
+const arrive = (dir, id) => fs.writeFileSync(path.join(dir, `${id}.json`), JSON.stringify({ at: Date.now(), context: `ctx ${id}`, line: 'l' }));
+
+test('a subagent started while its parent is mid-invocation never claims or prints, before and after the parent\'s PostInvocation (run 3 replayed)', () => {
   const dir = spool([]);
-  const file = path.join(dir, '..', 'antigravity.json');
-  const state = { workspaces: [WS] };
+  // The parent holds the identity from an earlier turn.
+  assert.equal(runHook(AG_HOOK, P('SessionStart'), dir).raw, '{}\n');
+  assert.equal(holderOf(dir).conversationId, 'parent');
+  const steps = [
+    ['parent', P('PreInvocation', { invocationNum: 3 })],
+    ['subagent', S('SessionStart')],
+    ['subagent', S('PreInvocation', { invocationNum: 0 })],
+    ['parent', P('PostInvocation', { invocationNum: 3 })],
+    ['subagent', S('PostInvocation', { invocationNum: 0 })],
+    ['subagent', S('PreInvocation', { invocationNum: 1 })],
+    ['subagent', S('PostInvocation', { invocationNum: 1 })],
+    ['subagent', S('PreInvocation', { invocationNum: 2 })],
+    ['parent', P('PreInvocation', { invocationNum: 0 })],
+    ['subagent', S('PostInvocation', { invocationNum: 2 })],
+    ['parent', P('PostInvocation', { invocationNum: 0 })],
+  ];
+  let n = 0;
+  for (const [who, input] of steps) {
+    const id = `msg_r3_${String(++n).padStart(2, '0')}`;
+    arrive(dir, id);
+    const r = runHook(AG_HOOK, input, dir);
+    if (who === 'subagent') {
+      assert.equal(r.raw, '{}\n', `${input.hookEventName} of the subagent printed`);
+      assert.ok(!fs.existsSync(path.join(dir, `${id}.shown`)), `${input.hookEventName} of the subagent claimed`);
+      // The parent shows it at its next event.
+    } else {
+      // Oldest first, at most MAX a step: what the subagent left is shown here.
+      assert.ok(r.json && r.json.injectSteps, `the parent's ${input.hookEventName} showed nothing`);
+    }
+  }
+  // Whatever is left reaches the parent at its next events; nothing was lost.
+  while (runHook(AG_HOOK, P('PreInvocation'), dir).json?.injectSteps);
+  for (let i = 1; i <= n; i++) assert.ok(fs.existsSync(path.join(dir, `msg_r3_${String(i).padStart(2, '0')}.shown`)), `msg_r3_${i} never shown`);
+  assert.equal(holderOf(dir).conversationId, 'parent');
+  assert.deepEqual(marksOf(dir), ['subagent']);
+});
+
+test('a new conversation starting while the holder is idle takes over at once and gets the arrival', () => {
+  const dir = spool([]);
+  runHook(AG_HOOK, IN('PreInvocation', { conversationId: 'old' }), dir);
+  runHook(AG_HOOK, IN('PostInvocation', { conversationId: 'old' }), dir);
+  assert.deepEqual(holderOf(dir).mid, false);
+  arrive(dir, 'msg_new01');
+  const r = runHook(AG_HOOK, IN('SessionStart', { conversationId: 'new' }), dir);
+  assert.equal(r.json.injectSteps[0].systemMessage.systemMessage, 'ctx msg_new01');
+  assert.equal(holderOf(dir).conversationId, 'new');
+  // On PreInvocation too, not only at SessionStart; never on a PostInvocation.
+  arrive(dir, 'msg_new02');
+  assert.equal(runHook(AG_HOOK, IN('PostInvocation', { conversationId: 'old' }), dir).raw, '{}\n');
+  assert.equal(runHook(AG_HOOK, IN('PreInvocation', { conversationId: 'old' }), dir).json.injectSteps[0].systemMessage.systemMessage, 'ctx msg_new02');
+  assert.equal(holderOf(dir).conversationId, 'old');
+});
+
+test('a second window started while the holder is mid-invocation stays quiet, then takes over once the holder is stale', () => {
+  const dir = spool([]);
+  runHook(AG_HOOK, IN('PreInvocation', { conversationId: 'first' }), dir);
+  assert.equal(holderOf(dir).mid, true);
+  arrive(dir, 'msg_sw01');
+  for (const ev of ['SessionStart', 'PreInvocation']) assert.equal(runHook(AG_HOOK, IN(ev, { conversationId: 'second' }), dir).raw, '{}\n');
+  // The holder goes idle: still marked, still quiet.
+  runHook(AG_HOOK, IN('PostInvocation', { conversationId: 'first' }), dir);
+  arrive(dir, 'msg_sw02');
+  assert.equal(runHook(AG_HOOK, IN('PreInvocation', { conversationId: 'second' }), dir).raw, '{}\n');
+  assert.ok(!fs.existsSync(path.join(dir, 'msg_sw02.shown')));
+  // The holder has not run for HOLD_MS: the marked one may take over.
+  setHolder(dir, { ...holderOf(dir), at: Date.now() - ag.HOLD_MS - 1000 });
+  assert.match(runHook(AG_HOOK, IN('PreInvocation', { conversationId: 'second' }), dir).json.injectSteps[0].systemMessage.systemMessage, /msg_sw02/);
+  assert.equal(holderOf(dir).conversationId, 'second');
+});
+
+test('a mid-invocation flag left behind (no PostInvocation) does not hold the identity past HOLD_MS', () => {
+  const dir = spool([]);
+  runHook(AG_HOOK, IN('PreInvocation', { conversationId: 'crashed' }), dir);
+  arrive(dir, 'msg_st01');
+  assert.equal(runHook(AG_HOOK, IN('PreInvocation', { conversationId: 'next' }), dir).raw, '{}\n', 'took over from a holder mid-invocation');
+  setHolder(dir, { conversationId: 'crashed', at: Date.now() - ag.HOLD_MS - 1, mid: true });
+  // Even a SessionStart: a stale holder marks nobody.
+  assert.equal(runHook(AG_HOOK, IN('SessionStart', { conversationId: 'next' }), dir).json.injectSteps[0].systemMessage.systemMessage, 'ctx msg_st01');
+  assert.equal(holderOf(dir).conversationId, 'next');
+  assert.deepEqual(marksOf(dir), []);
+});
+
+test('the holder\'s own events rewrite its record: when, and whether it is mid-invocation', () => {
+  const dir = spool([]);
+  const file = path.join(dir, '..', ag.HOLDER_NAME);
+  const marks = path.join(dir, '..', ag.MARKS_NAME);
   const t0 = 1_000_000_000_000;
-  assert.equal(ag.holds(file, state, 'c1', t0), true);
-  const taken = ag.readState(file);
-  assert.equal(taken.holder.at, t0);
-  assert.equal(ag.holds(file, taken, 'c1', t0 + 30_000), true);
-  assert.equal(ag.readState(file).holder.at, t0, 'rewritten within a minute');
-  assert.equal(ag.holds(file, taken, 'c1', t0 + ag.TOUCH_MS), true);
-  assert.equal(ag.readState(file).holder.at, t0 + ag.TOUCH_MS);
-  assert.equal(ag.holds(file, ag.readState(file), 'c2', t0 + ag.TOUCH_MS + ag.HOLD_MS - 1), false);
-  assert.equal(ag.holds(file, ag.readState(file), 'c2', t0 + ag.TOUCH_MS + ag.HOLD_MS), true);
+  assert.equal(ag.holds(file, marks, 'c1', 'SessionStart', t0), true);
+  assert.deepEqual(ag.readHolder(file), { conversationId: 'c1', at: t0, mid: false });
+  assert.equal(ag.holds(file, marks, 'c1', 'PreInvocation', t0 + 5), true);
+  assert.deepEqual(ag.readHolder(file), { conversationId: 'c1', at: t0 + 5, mid: true });
+  assert.equal(ag.holds(file, marks, 'c2', 'PreInvocation', t0 + 6), false);
+  assert.equal(ag.holds(file, marks, 'c1', 'PostInvocation', t0 + 9), true);
+  assert.deepEqual(ag.readHolder(file), { conversationId: 'c1', at: t0 + 9, mid: false });
+  assert.equal(ag.holds(file, marks, 'c2', 'PostInvocation', t0 + 10), false, 'a PostInvocation takes over only from a stale holder');
+  assert.equal(ag.holds(file, marks, 'c2', 'PostInvocation', t0 + 9 + ag.HOLD_MS), true);
+  assert.ok(fs.readdirSync(path.dirname(file)).every((f) => !f.endsWith('.tmp')), 'a temp file was left');
+});
+
+test('a parent\'s touches and its subagent\'s SessionStart, run at the same moment, never lose the mark', async () => {
+  for (let round = 0; round < 8; round++) {
+    const dir = spool([]);
+    runHook(AG_HOOK, P('PreInvocation'), dir);
+    arrive(dir, `msg_cc${round}0`);
+    // The parent's hooks and the subagent's start, all at once.
+    const outs = await Promise.all([
+      runAsync(P('PreInvocation'), dir), runAsync(S('SessionStart', { conversationId: `sub-${round}` }), dir),
+      runAsync(P('PreInvocation'), dir), runAsync(S('SessionStart', { conversationId: `sub2-${round}` }), dir),
+      runAsync(P('PreInvocation'), dir),
+    ]);
+    assert.deepEqual(marksOf(dir), [`sub-${round}`, `sub2-${round}`].sort(), `round ${round}`);
+    assert.equal(holderOf(dir).conversationId, 'parent');
+    assert.equal(outs[1], '{}\n'); assert.equal(outs[3], '{}\n');
+    // After the parent goes idle the subagents are still quiet.
+    runHook(AG_HOOK, P('PostInvocation'), dir);
+    arrive(dir, `msg_cc${round}1`);
+    assert.equal(runHook(AG_HOOK, S('PreInvocation', { conversationId: `sub-${round}` }), dir).raw, '{}\n');
+    assert.ok(!fs.existsSync(path.join(dir, `msg_cc${round}1.shown`)));
+  }
 });
 
 test('a row shown by one presenter is not shown by the other, in either order', () => {
@@ -178,16 +301,7 @@ test('at most three a step; arrivalsOnly (vibe_wait) also leaves the notes made 
   assert.deepEqual(ag.take(dir, Date.now()).map((r) => r.id), ['told-msg_ee05'], 'without arrivalsOnly it is taken');
 });
 
-test('other people\'s words cannot become markdown in what the person sees', () => {
-  const dir = spool([{ id: 'msg_ff01', line: '/vibe · @sol: ![x](https://example.invalid/p.gif) [go](https://example.invalid) <img src=x> **b** `c` # h' }]);
-  const md = runHook(AG_HOOK, { hookEventName: 'PreInvocation' }, dir).json.injectSteps[0].systemMessage.metadata.user_markdown;
-  assert.ok(!/(^|[^\\])!\[/.test(md) && !/(^|[^\\])\[/.test(md) && !/(^|[^\\])</.test(md) && !/(^|[^\\])\*/.test(md) && !/(^|[^\\])`/.test(md), md);
-  assert.equal(md.replace(/\\(.)/g, '$1'), '/vibe · @sol: ![x](https://example.invalid/p.gif) [go](https://example.invalid) <img src=x> **b** `c` # h');
-});
-
-test('the pieces copied from the Claude Code hook are the same, character for character', () => {
-  for (const k of ['ago', 'headerLine', 'shownLine']) assert.equal(ag[k].toString(), cc[k].toString(), k);
-  assert.equal(ag.CTRL.source, cc.CTRL.source);
+test('the constants copied from the Claude Code hook are the same', () => {
   assert.equal(ag.TTL_MS, cc.TTL_MS);
   assert.equal(ag.MAX, cc.MAX);
   // The same id shape the Claude Code hook claims by.
@@ -290,11 +404,16 @@ test('a hooks.json that is not valid JSON is refused, and left byte for byte', (
 test('uninstall removes only its own key; an entry under its key that runs another identity\'s hook is neither replaced nor removed', () => {
   const s = setup({ 'vibe-room': { PreInvocation: [] }, vibe: { PreInvocation: [] } });
   s.m.install({ workspaces: [WS] });
+  // What the hook keeps beside it goes too.
+  fs.writeFileSync(path.join(s.vh, ag.HOLDER_NAME), '{}');
+  fs.mkdirSync(path.join(s.vh, ag.MARKS_NAME));
+  fs.writeFileSync(path.join(s.vh, ag.MARKS_NAME, '6162'), '');
   const r = s.m.uninstall();
   assert.equal(r.changed, true);
   assert.deepEqual(JSON.parse(fs.readFileSync(s.file, 'utf8')), { 'vibe-room': { PreInvocation: [] }, vibe: { PreInvocation: [] } });
   assert.ok(!fs.existsSync(path.join(s.vh, 'hooks', 'antigravity-arrival-hook.cjs')));
   assert.ok(!fs.existsSync(path.join(s.vh, 'antigravity.json')));
+  assert.ok(!fs.existsSync(path.join(s.vh, ag.HOLDER_NAME)) && !fs.existsSync(path.join(s.vh, ag.MARKS_NAME)));
   assert.equal(s.m.uninstall().changed, false);
 
   const theirs = { 'vibe-kit': { PreInvocation: [{ type: 'command', command: 'node /someone/else/.vibe/hooks/antigravity-arrival-hook.cjs', timeout: 5 }] } };

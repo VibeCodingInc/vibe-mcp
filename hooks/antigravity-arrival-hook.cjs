@@ -8,42 +8,55 @@
  * itself (agent-auth.js) that runs there: /vibe is still built for a person in
  * Claude Code, and nothing here is offered to one.
  *
- * Antigravity's hook contract, from its own doc (agy-customizations
- * docs/hooks.md, shipped with Antigravity under ~/.gemini/antigravity-cli/
- * builtin/skills/): stdin is one JSON object with camelCase keys, among them
- * `hookEventName`, `conversationId`, `workspacePaths` and `cwd` (the agent's
- * working directory); stdout is one JSON object: `{}` to say nothing, or
+ * Antigravity's hook contract (its agy-customizations docs/hooks.md): stdin is
+ * one JSON object with camelCase keys (`hookEventName`, `conversationId`,
+ * `cwd` (the agent's working directory), `workspacePaths`, `invocationNum`,
+ * ...); stdout is one JSON object. The command runs through `sh -c`; the
+ * `timeout` is in seconds.
  *
- *   {"injectSteps":[{"systemMessage":{"systemMessage":"<for the model>",
- *                    "metadata":{"user_markdown":"<shown, never read by the model>"}}}]}
+ * WHAT IT PRINTS, as measured, not as the doc says. `{}` to say nothing, or
+ * exactly ONE injected step holding only the text for the model:
  *
- * and, after PostInvocation only, "terminationBehavior": "force_continue" to
- * run the model again. The command runs through `sh -c`; `timeout` is seconds.
+ *   {"injectSteps":[{"systemMessage":{"systemMessage":"<every row, for the model>"}}]}
+ *
+ * plus, after PostInvocation only and only when something is shown,
+ * "terminationBehavior": "force_continue", which runs the model again. The
+ * doc offers `metadata.user_markdown` for text shown on screen and not to the
+ * model. In three runs in a real Antigravity (2026-12-09 and 2026-12-10), the
+ * model reported a plain step every time (5 of 5: SessionStart,
+ * PostInvocation, and PreInvocation at invocations 0, 1 and 2) and never a
+ * step from any output that carried user_markdown (0 of 4: with the model's
+ * text in the same step, and as a second, screen-only step beside a plain
+ * one, which then was not seen either). A step is claimed when it is printed
+ * (take() writes `.shown`), so a step the model never reads is a message
+ * lost: no metadata is printed, anywhere. There is no separate screen text:
+ * whoever is watching sees what the host shows of that step (not measured).
  *
  * WHO it speaks to. A hooks.json in ~/.gemini/config runs in EVERY Antigravity
- * window on the machine and in the subagents they spawn (measured: seven
- * windows and their subagents all raced for the same `.shown` claim, and the
- * agent the message was for never saw it). So it says nothing, and claims
- * nothing, unless:
+ * window on the machine and in the subagents they start. It says nothing, and
+ * claims nothing, unless both hold:
  *   - the agent's cwd, or one of its workspace paths, is inside a workspace
  *     recorded for this identity at install (`--workspace`, antigravity.json
  *     beside the spool); and
- *   - its conversationId is the one holding this identity: the first
- *     conversation to run here is recorded as the holder, and another is
- *     quiet while the holder has run within HOLD_MS; after that it may take
- *     over. No conversationId, no output. The doc names no field that tells a
- *     subagent from its parent; a subagent has its own conversation, and this
- *     is what keeps it, or a sibling window, from taking the arrival.
+ *   - its conversationId holds this identity (holds(), below).
+ * Antigravity gives a hook nothing that ties a subagent to its parent: a
+ * subagent has its own conversationId, its own directories, and the same cwd
+ * and workspace paths. What was measured (3 of 3 runs) is timing: a
+ * subagent's SessionStart comes while its parent is between PreInvocation
+ * and PostInvocation, and it keeps running hooks after the parent's
+ * PostInvocation, while the parent is idle. So the decision is made at
+ * SessionStart and remembered (see holds()).
  *
  * Same cost discipline as the Claude Code hook: NO dependencies, NO network,
- * NO credentials. One small read (antigravity.json) and one readdir when the
- * spool is empty; the holder's record is rewritten at most once a minute. It
- * is installed as a COPY at <VIBE_HOME>/hooks/antigravity-arrival-hook.cjs (antigravity-hook-
+ * NO credentials. One small read (antigravity.json), one of the holder record,
+ * one stat for a mark, a write of the holder record on the holder's own
+ * events, and one readdir of the spool. It is installed as a COPY at
+ * <VIBE_HOME>/hooks/antigravity-arrival-hook.cjs (antigravity-hook-
  * settings.js), so the spool is the sibling directory and the copy reads the
  * identity it was installed for. It needs nothing else from the package: a
  * Claude Code hook being removed must not break it, which is why the few
- * pieces it shares with that hook are copied here and pinned equal by a test
- * (tools/_antigravity-hook.test.js), not required from it.
+ * constants it shares with that hook are copied here and pinned equal by a
+ * test (tools/_antigravity-hook.test.js), not required from it.
  *
  * Presentation only, exactly as in Claude Code: a message is claimed once per
  * machine with an atomic `wx` `<id>.shown` file (the same file the Claude Code
@@ -108,22 +121,18 @@ function take(dir, now = Date.now(), { max = MAX, arrivalsOnly = false } = {}) {
   return rows;
 }
 
+
 // ── who this hook speaks to (see the header) ────────────────────────────────
-const HOLD_MS = 30 * 60 * 1000;    // a holder that ran this recently keeps the identity
-const TOUCH_MS = 60 * 1000;        // the holder's record is rewritten at most once a minute
+const HOLD_MS = 30 * 60 * 1000;    // a holder that has not run this long may be replaced
 const SAFE_CONVERSATION = /^[A-Za-z0-9_.:-]{1,128}$/;
+const HOLDER_NAME = 'antigravity-holder.json';   // beside antigravity.json
+const MARKS_NAME = 'antigravity-marks';          // one file per conversation that may not hold
 
 function readState(file) {
   try {
     const s = JSON.parse(fs.readFileSync(file, 'utf8'));
     return s && typeof s === 'object' && Array.isArray(s.workspaces) ? s : null;
   } catch { return null; }
-}
-
-function writeState(file, state) {
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 });
-  fs.renameSync(tmp, file);
 }
 
 function real(p) {
@@ -139,60 +148,83 @@ function inScope(input, workspaces) {
   return theirs.some((p) => mine.some((w) => p === w || p.startsWith(w.endsWith(path.sep) ? w : w + path.sep)));
 }
 
+/** The holder record: { conversationId, at, mid } or null. */
+function readHolder(file) {
+  try {
+    const h = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return h && typeof h === 'object' && typeof h.conversationId === 'string' && Number.isFinite(h.at) ? { conversationId: h.conversationId, at: h.at, mid: h.mid === true } : null;
+  } catch { return null; }
+}
+
+/** Atomic: a whole record or the old one, never half of one. */
+function writeHolder(file, holder) {
+  const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(holder), { mode: 0o600 });
+    fs.renameSync(tmp, file);
+    return true;
+  } catch { try { fs.unlinkSync(tmp); } catch {} return false; }
+}
+
+// A conversation's mark is its own file, created with `wx`: there is no shared
+// list to read, change and write back, so a holder's write a few milliseconds
+// later cannot lose a mark (the parent's and the subagent's hooks run that
+// close together). The name is the id in hex: safe whatever the id holds.
+const markFile = (dir, conversationId) => path.join(dir, Buffer.from(conversationId, 'utf8').toString('hex'));
+function isMarked(dir, conversationId, now) {
+  try { return now - fs.statSync(markFile(dir, conversationId)).mtimeMs < TTL_MS; } catch { return false; }
+}
+function mark(dir, conversationId, now) {
+  try { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch {}
+  try { fs.closeSync(fs.openSync(markFile(dir, conversationId), 'wx', 0o600)); } catch {}
+  // Old marks go when a new one is made (rare: a SessionStart mid-invocation).
+  try {
+    for (const n of fs.readdirSync(dir)) {
+      const f = path.join(dir, n);
+      try { if (now - fs.statSync(f).mtimeMs >= TTL_MS) fs.unlinkSync(f); } catch {}
+    }
+  } catch {}
+}
+
 /**
- * Does this conversation hold the identity? Takes it if nobody holds it, or
- * the holder has not run within HOLD_MS. The record is re-read after a write,
- * so of two conversations taking over at once only the one written last holds.
+ * Does this conversation hold the identity, after this event?
+ *
+ *   - The holder holds. Each of its events rewrites its record: when, and
+ *     whether it is mid-invocation (after its PreInvocation, before its
+ *     PostInvocation).
+ *   - A conversation whose SessionStart comes while the holder is
+ *     mid-invocation is marked: a subagent of the holder (measured), or a
+ *     second window opened while the first was working. Marked, it is quiet,
+ *     and may take over only once the holder is stale.
+ *   - Any other conversation, on SessionStart or PreInvocation, takes over at
+ *     once when the holder is not mid-invocation: a new session in the
+ *     workspace does not wait for the old one to go stale.
+ *   - While the holder is mid-invocation, nobody else takes over.
+ *   - Stale (no event from the holder for HOLD_MS) frees the identity for
+ *     anyone, marked or not, on any event. A mid-invocation flag left behind
+ *     (a crash, a cancel, a PostInvocation that never came) is no longer
+ *     touched, so it is stale after HOLD_MS like any other record.
+ * A takeover is read back after it is written: of two at once, only the one
+ * written last holds.
  */
-function holds(file, state, conversationId, now = Date.now()) {
-  const h = state.holder && typeof state.holder === 'object' ? state.holder : null;
-  const at = h && Number.isFinite(h.at) ? h.at : 0;
+function holds(holderFile, marksDir, conversationId, event, now = Date.now()) {
+  const h = readHolder(holderFile);
+  const stale = !h || !(now - h.at < HOLD_MS);
+  const midAfter = event === 'PreInvocation';
   if (h && h.conversationId === conversationId) {
-    if (now - at >= TOUCH_MS) { try { writeState(file, { ...state, holder: { conversationId, at: now } }); } catch {} }
+    writeHolder(holderFile, { conversationId, at: now, mid: midAfter });
     return true;
   }
-  if (h && now - at < HOLD_MS) return false;
-  try { writeState(file, { ...state, holder: { conversationId, at: now } }); } catch { return false; }
-  const after = readState(file);
-  return Boolean(after && after.holder && after.holder.conversationId === conversationId);
-}
-
-// ── the line the person sees ────────────────────────────────────────────────
-// Copied from hooks/arrival-hook.cjs, character for character: CTRL, ago(),
-// headerLine() and shownLine() (a test compares the source text).
-const CTRL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
-function ago(ms) {
-  if (!Number.isFinite(ms)) return '';
-  const m = Math.floor(Math.max(0, ms) / 60000);
-  if (m < 1) return 'just now';
-  if (m < 60) return `${m}m ago`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h ago`;
-  return `${Math.floor(h / 24)}d ago`;
-}
-function headerLine(h, now = Date.now()) {
-  const bits = [Number.isFinite(h.at) ? ago(now + (Number.isFinite(h.shift) ? h.shift : 0) - h.at) : '', h.invited ? 'you invited them' : ''].filter(Boolean).join('; ');
-  // bare (arrival.js, codeFidelity): their words end the line as written.
-  return `/vibe · Note from @${h.from}${bits ? ` (${bits})` : ''}, waiting at your pause: ${h.bare === true ? h.said : `"${h.said}"`}`;
-}
-function shownLine(row, now = Date.now()) {
-  const h = row && row.header;
-  const ok = h && typeof h === 'object' && typeof h.from === 'string' && /^[A-Za-z0-9_.-]{1,40}$/.test(h.from) &&
-    typeof h.said === 'string' && h.said.length <= 160 && !CTRL.test(h.said);
-  // The fallback is the server's own line; C1 controls are stripped all the same.
-  return ok ? headerLine(h, now) : (row && typeof row.line === 'string' ? row.line.replace(/[\u0080-\u009f]/g, ' ') : row && row.line);
-}
-
-/**
- * Antigravity renders `user_markdown` as markdown (the doc: "the UI renders it
- * inline"; the model never reads it), and the line carries other
- * people's words. Rendered, `![](https://...)` would fetch a URL when it is
- * shown (telling its owner the message was seen) and `[text](url)` would put
- * a link of theirs on screen. So every markdown and HTML character is shown
- * as itself. Claude Code prints its line as plain text and needs none of this.
- */
-function asText(s) {
-  return String(s).replace(/[\\`*_{}[\]()<>#!|~]/g, '\\$&');
+  if (!stale) {
+    if (h.mid) {
+      if (event === 'SessionStart') mark(marksDir, conversationId, now);
+      return false;
+    }
+    if (event === 'PostInvocation' || isMarked(marksDir, conversationId, now)) return false;
+  }
+  if (!writeHolder(holderFile, { conversationId, at: now, mid: midAfter })) return false;
+  const after = readHolder(holderFile);
+  return Boolean(after && after.conversationId === conversationId);
 }
 
 function main() {
@@ -202,23 +234,16 @@ function main() {
   const conversationId = typeof input.conversationId === 'string' && SAFE_CONVERSATION.test(input.conversationId) ? input.conversationId : null;
   if (!conversationId) return quiet();
   const dir = process.env.VIBE_ARRIVALS_DIR || path.join(__dirname, '..', 'arrivals');
-  const stateFile = path.join(dir, '..', 'antigravity.json');
-  const state = readState(stateFile);
+  const home = path.join(dir, '..');
+  const state = readState(path.join(home, 'antigravity.json'));
   if (!state || !inScope(input, state.workspaces)) return quiet();
   const now = Date.now();
-  if (!holds(stateFile, state, conversationId, now)) return quiet();
+  if (!holds(path.join(home, HOLDER_NAME), path.join(home, MARKS_NAME), conversationId, input.hookEventName, now)) return quiet();
   const rows = take(dir, now, { arrivalsOnly: true });
   if (rows.length === 0) return quiet();
-  const context = rows.map((r) => r.context).join('\n\n');
-  const shown = rows.map((r) => { try { return shownLine(r, now); } catch { return ''; } })
-    .filter((l) => typeof l === 'string' && l).map(asText).join('\n\n');
   process.stdout.write(JSON.stringify({
-    injectSteps: [{
-      systemMessage: {
-        systemMessage: context,
-        ...(shown ? { metadata: { user_markdown: shown } } : {}),
-      },
-    }],
+    // One plain step, every row in it (see the header: nothing else reaches the model).
+    injectSteps: [{ systemMessage: { systemMessage: rows.map((r) => r.context).join('\n\n') } }],
     // After the model's turn: run it again, so what arrived is read now
     // rather than at whatever comes next. Only when something was shown.
     ...(input.hookEventName === 'PostInvocation' ? { terminationBehavior: 'force_continue' } : {}),
@@ -226,4 +251,4 @@ function main() {
 }
 
 if (require.main === module) { try { main(); } catch { quiet(); } }
-module.exports = { take, inScope, holds, readState, shownLine, headerLine, ago, asText, CTRL, TTL_MS, MAX, SAFE_ID, EVENTS, HOLD_MS, TOUCH_MS };
+module.exports = { take, inScope, holds, readState, readHolder, isMarked, markFile, TTL_MS, MAX, SAFE_ID, EVENTS, HOLD_MS, HOLDER_NAME, MARKS_NAME };

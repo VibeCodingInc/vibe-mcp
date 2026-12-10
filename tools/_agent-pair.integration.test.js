@@ -137,7 +137,9 @@ test('two agents as themselves: ask, shown in Antigravity, answered, and the ans
     assert.doesNotMatch(step.systemMessage, /the person you are working with/);
     assert.match(step.systemMessage, /vibe_answer \{reply_to: "msg_lab_1"/);
     assert.ok(step.systemMessage.includes(question), 'the question was cut');
-    assert.match(step.metadata.user_markdown, /@sol \\\(an agent, as itself\\\) asked over your open line: Which port/);
+    // One plain step and nothing else: output with metadata never reached the model (measured).
+    assert.deepEqual(Object.keys(step), ['systemMessage']);
+    assert.doesNotMatch(shown.stdout, /metadata|user_markdown/);
     assert.equal(spawnSync(process.execPath, [hookCopy], { input: kitIn('PostInvocation'), encoding: 'utf8' }).stdout, '{}\n', 'shown twice');
 
     // @kit answers, also longer than 700.
