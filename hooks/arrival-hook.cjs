@@ -451,4 +451,4 @@ function stuckNudge(input, dir) {
 }
 
 if (require.main === module) { try { main(); } catch { quiet(); } }
-module.exports = { personWrote, shownLine, headerLine, ago, landedReminders, openLanded, adoptStart, startReplies, LANDED_TIMES, LANDED_TTL_MS, START_ADOPT_MS, LANDED_RECEIPT_SHORT };
+module.exports = { TTL_MS, MAX, CTRL, take, personWrote, shownLine, headerLine, ago, landedReminders, openLanded, adoptStart, startReplies, LANDED_TIMES, LANDED_TTL_MS, START_ADOPT_MS, LANDED_RECEIPT_SHORT };

@@ -135,18 +135,27 @@ function compareVersions(a, b) {
  * version predates the record and is treated as older.
  */
 function syncScript(env = process.env, fileSystem = fs, version = PACKAGE_VERSION) {
-  const target = scriptPath(env);
-  const source = fileSystem.readFileSync(SOURCE);
+  return syncCopy(SOURCE, scriptPath(env), fileSystem, version);
+}
+
+/**
+ * syncScript for any hook script this package installs as a copy (the
+ * Antigravity presenter uses it too, antigravity-hook-settings.js): `source`
+ * from the package to `target`, with `<target>.version` beside it.
+ */
+function syncCopy(sourceFile, target, fileSystem = fs, version = PACKAGE_VERSION) {
+  const versionFile = `${target}.version`;
+  const source = fileSystem.readFileSync(sourceFile);
   try { if (fileSystem.readFileSync(target).equals(source)) return false; } catch {}
   let installed = null;
-  try { installed = JSON.parse(fileSystem.readFileSync(versionPath(env), 'utf8')).version; } catch {}
+  try { installed = JSON.parse(fileSystem.readFileSync(versionFile, 'utf8')).version; } catch {}
   if (installed !== null && compareVersions(installed, version) > 0) return false;
   fileSystem.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
   // The version first: interrupted between the two writes, the next start of
   // this version or newer finishes the copy.
-  const vtmp = `${versionPath(env)}.${process.pid}.tmp`;
+  const vtmp = `${versionFile}.${process.pid}.tmp`;
   fileSystem.writeFileSync(vtmp, JSON.stringify({ version }), { mode: 0o600 });
-  fileSystem.renameSync(vtmp, versionPath(env));
+  fileSystem.renameSync(vtmp, versionFile);
   const tmp = `${target}.${process.pid}.tmp`;
   fileSystem.writeFileSync(tmp, source, { mode: 0o700 });
   fileSystem.renameSync(tmp, target);
@@ -207,4 +216,4 @@ function createArrivalHookManager(options = {}) {
   return { install, uninstall, status, refresh };
 }
 
-module.exports = { EVENTS, SCRIPT_NAME, createArrivalHookManager, hookCommand, scriptPath, versionPath, compareVersions, stableNode, syncScript };
+module.exports = { EVENTS, SCRIPT_NAME, createArrivalHookManager, hookCommand, scriptPath, versionPath, compareVersions, stableNode, syncScript, syncCopy, quote };

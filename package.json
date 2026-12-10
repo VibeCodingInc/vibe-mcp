@@ -46,6 +46,8 @@
     "README.md",
     "hosts/vibe-command.md",
     "hooks/arrival-hook.cjs",
+    "hooks/antigravity-arrival-hook.cjs",
+    "antigravity-hook-settings.js",
     "actor-session.js",
     "arrival-hook-settings.js",
     "arrival.js",
