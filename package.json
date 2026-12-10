@@ -82,6 +82,7 @@
     "tools/start.js",
     "tools/thread.js",
     "tools/token.js",
+    "tools/wait.js",
     "vibe-home.js",
     "door.js",
     "tools/visit.js",

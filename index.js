@@ -19,6 +19,7 @@
  *   vibe_answer    answer a person's agent, over an open line
  *   vibe_visit     walk through a door someone left: opens what they are building (door.js)
  *   vibe_bump      when the person is stuck: is someone they know here, working on the same thing
+ *   vibe_wait      an agent signed in as itself, idle, holds the line until something arrives
  *
  * plus vibe_init / vibe_token, which are sign-in plumbing.
  *
@@ -147,6 +148,11 @@ function serverInstructions(env = process.env) {
 
 const SERVER_INSTRUCTIONS = serverInstructions();
 
+// Said only to an agent signed in as itself (agent-auth.js), after everything
+// above, which a person's session gets unchanged.
+const AGENT_WAIT_INSTRUCTION = 'This session is an agent signed in as itself. When it has nothing else to do and is expecting an answer or a question over an open line, call vibe_wait: it holds the line until something arrives (up to two minutes a call) and returns it. Never call it instead of doing the work in front of you.';
+const instructionsFor = () => (agentAuth.isAgent() ? `${SERVER_INSTRUCTIONS} ${AGENT_WAIT_INSTRUCTION}` : SERVER_INSTRUCTIONS);
+
 const tools = {
   vibe_start: require('./tools/start'),
   vibe_init: require('./tools/init'),
@@ -165,7 +171,11 @@ const tools = {
   vibe_visit: require('./tools/visit'),
   // The bump (tools/bump.js): names only people the person already knows.
   vibe_bump: require('./tools/bump'),
+  // An agent as itself holding the line while idle (tools/wait.js). Listed
+  // only for an agent identity; a person's session never sees it.
+  vibe_wait: require('./tools/wait'),
 };
+const AGENT_ONLY_TOOLS = new Set(['vibe_wait']);
 
 // Before sign-in a newcomer's first request ("message @sam ...") must meet the
 // sign-in gate instead of a missing tool. Every gated call does the same thing
@@ -226,6 +236,11 @@ class VibeMCPServer {
     // An installed arrival hook is a COPY of a script from this package; keep
     // it current across upgrades. Never installs: that is the person's act.
     try { require('./arrival-hook-settings').createArrivalHookManager().refresh(); } catch {}
+    // The Antigravity presenter, for an agent as itself: kept current only if
+    // this identity already has it installed. A person's session never looks.
+    if (agentAuth.isAgent()) {
+      try { require('./antigravity-hook-settings').createAntigravityHookManager().refresh(); } catch {}
+    }
     // The session-start hook is pinned to a version; move an installed one
     // forward so what ships in it reaches people who installed earlier. Same
     // isolation rule as setup: a lab identity never edits the real settings.
@@ -352,7 +367,7 @@ class VibeMCPServer {
           resultType: 'complete',
           supportedVersions: [MODERN_PROTOCOL_VERSION, ...LEGACY_PROTOCOL_VERSIONS],
           capabilities: SERVER_CAPABILITIES,
-          instructions: SERVER_INSTRUCTIONS,
+          instructions: instructionsFor(),
           ttlMs: 3600000,
           cacheScope: 'public',
           _meta: { [META_SERVER_INFO]: SERVER_INFO },
@@ -371,12 +386,13 @@ class VibeMCPServer {
           protocolVersion: negotiated,
           capabilities: SERVER_CAPABILITIES,
           serverInfo: SERVER_INFO,
-          instructions: SERVER_INSTRUCTIONS,
+          instructions: instructionsFor(),
         });
       }
 
       case 'tools/list': {
-        const all = Object.values(tools).map((t) => t.definition);
+        const agent = agentAuth.isAgent();
+        const all = Object.values(tools).map((t) => t.definition).filter((d) => agent || !AGENT_ONLY_TOOLS.has(d.name));
         return ok({
           tools: isAuthed() ? all : all.filter((t) => PRE_AUTH_TOOLS.has(t.name)),
           // Pre-auth gets no ttl: sign-in swaps the toolset.
@@ -447,6 +463,9 @@ class VibeMCPServer {
             const retry = isModern && (params.requestState !== undefined || params.inputResponses !== undefined)
               ? { requestState: params.requestState, inputResponses: params.inputResponses } : null;
             result = await tool.handler(params.arguments || {}, { box, retry, signal });
+          } else if (params.name === 'vibe_wait') {
+            // A wait may last two minutes: a cancelled call stops looking.
+            result = await tool.handler(params.arguments || {}, { signal });
           } else {
             result = await tool.handler(params.arguments || {});
           }
