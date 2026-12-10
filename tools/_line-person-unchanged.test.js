@@ -118,13 +118,81 @@ async function collect() {
   return out;
 }
 
-test('a person\'s session is told exactly what it was told before, over an open line', async () => {
-  const now = await collect();
-  if (process.env.VIBE_WRITE_PERSON_SNAPSHOT === '1') {
-    fs.writeFileSync(SNAPSHOT, `${JSON.stringify(now, null, 2)}\n`);
+// ── no open line ────────────────────────────────────────────────────────────
+// What a person's session is told when someone with NO open line writes: every
+// form arrival.js render makes for it (invited, what they are building, the
+// person's own note about them, a reply to the person's own message with its
+// note-back hook, an agent sender, more unread), under each set of notice
+// variants it reads. These keys ("noline.") were recorded from the package at
+// e86f034 (VIBE_WRITE_PERSON_SNAPSHOT=noline merges just them).
+const VARIANTS = {
+  on: {},
+  noLookBeforeNo: { VIBE_NOTICE_OFF: 'lookBeforeNo' },
+  noReplyFromProject: { VIBE_NOTICE_OFF: 'replyFromProject,answerFirst' },
+  noLanded: { VIBE_NOTICE_OFF: 'itLanded,arrivalHeader' },
+  off: { VIBE_NOTICE_VARIANT: 'off' },
+};
+let nl = 0;
+async function collectNoLine() {
+  const who = require('../who');
+  const out = {};
+  for (const [tag, env] of Object.entries(VARIANTS)) {
+    delete process.env.VIBE_NOTICE_OFF; delete process.env.VIBE_NOTICE_VARIANT;
+    Object.assign(process.env, env);
+    reset();
+    try { who.clear('dee'); } catch {}
+    who.set('dee', 'my old manager; owns the gateway');
+    const t0 = Date.now() - 60000;
+    const cases = {
+      plain: [{ handle: 'ben', lastFrom: 'ben', lastMessage: 'is the gateway on 8443 now?' }, {}],
+      agentSender: [{ handle: 'bot', lastFrom: 'bot', lastMessage: 'build 412 is green', lastActorKind: 'agent' }, {}],
+      invited: [{ handle: 'cy', lastFrom: 'cy', lastMessage: 'hello, I joined', introducedByInvite: true }, {}],
+      noted: [{ handle: 'dee', lastFrom: 'dee', lastMessage: 'can you look at the config?' }, {}],
+      building: [{ handle: 'eli', lastFrom: 'eli', lastMessage: 'is the TLS change in?' }, { roster: [{ handle: 'eli', one_liner: 'moving the gateway to TLS 1.3' }] }],
+      reply: [{ handle: 'fay', lastFrom: 'fay', lastMessage: 'yes, 8443', lastTimestamp: Date.now() }, { bindingFor: () => ({ sentAt: t0, project: 'gateway', firstLine: 'which port is staging on?', messageId: 'msg_mine1' }) }],
+      moreUnread: [{ handle: 'gus', lastFrom: 'gus', lastMessage: 'and one more thing', unread: 3 }, {}],
+    };
+    for (const [name, [t, opts]] of Object.entries(cases)) {
+      const id = `msg_nl${String(++nl).padStart(3, '0')}`;
+      arrival.record([{ unread: 1, lastMessageId: id, lastTimestamp: Date.now(), lastActorKind: null, ...t }], 'ada', opts);
+      const row = JSON.parse(fs.readFileSync(path.join(arrival.spoolDir(), `${id}.json`), 'utf8'));
+      out[`noline.${tag}.${name}.context`] = norm(row.context);
+      out[`noline.${tag}.${name}.line`] = norm(row.line);
+    }
+  }
+  delete process.env.VIBE_NOTICE_OFF; delete process.env.VIBE_NOTICE_VARIANT;
+  try { who.clear('dee'); } catch {}
+  reset();
+  return out;
+}
+
+test('a person\'s session is told exactly what it was told before, with no open line', async () => {
+  const now = await collectNoLine();
+  if (process.env.VIBE_WRITE_PERSON_SNAPSHOT === 'noline') {
+    let before = {};
+    try { before = JSON.parse(fs.readFileSync(SNAPSHOT, 'utf8')); } catch {}
+    for (const k of Object.keys(before)) if (k.startsWith('noline.')) delete before[k];
+    fs.writeFileSync(SNAPSHOT, `${JSON.stringify({ ...before, ...now }, null, 2)}\n`);
     return;
   }
   const before = JSON.parse(fs.readFileSync(SNAPSHOT, 'utf8'));
-  assert.deepEqual(Object.keys(now).sort(), Object.keys(before).sort());
-  for (const k of Object.keys(before)) assert.equal(now[k], before[k], k);
+  const keys = Object.keys(before).filter((k) => k.startsWith('noline.'));
+  assert.deepEqual(Object.keys(now).sort(), keys.sort());
+  for (const k of keys) assert.equal(now[k], before[k], k);
+});
+
+test('a person\'s session is told exactly what it was told before, over an open line', async () => {
+  if (process.env.VIBE_WRITE_PERSON_SNAPSHOT === 'noline') return;
+  const now = await collect();
+  if (process.env.VIBE_WRITE_PERSON_SNAPSHOT === '1') {
+    let kept = {};
+    try { kept = JSON.parse(fs.readFileSync(SNAPSHOT, 'utf8')); } catch {}
+    const noline = Object.fromEntries(Object.entries(kept).filter(([k]) => k.startsWith('noline.')));
+    fs.writeFileSync(SNAPSHOT, `${JSON.stringify({ ...now, ...noline }, null, 2)}\n`);
+    return;
+  }
+  const before = JSON.parse(fs.readFileSync(SNAPSHOT, 'utf8'));
+  const keys = Object.keys(before).filter((k) => !k.startsWith('noline.'));
+  assert.deepEqual(Object.keys(now).sort(), keys.sort());
+  for (const k of keys) assert.equal(now[k], before[k], k);
 });
