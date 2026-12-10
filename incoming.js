@@ -87,7 +87,10 @@ const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]|\u009b[0-?]*[ -/]*[@-~]|\u001b\][^\u0007
 // output and reminders inside <system-reminder> tags). A body cannot open or
 // close one: its "<" becomes "‹". Nothing else in angle brackets is touched.
 // Also with space after "<" or "/", which a host may still read as the tag.
-const HOST_TAG = /<(\s*\/?\s*)(system-reminder|user-prompt-submit-hook|function_results|function_calls|task-notification|channel|command-name|command-message|command-args|local-command-stdout)\b/gi;
+// Google Antigravity wraps what its model reads in its own tags (seen in an
+// Antigravity agent's transcript, 2026-12): system_message, user_request,
+// additional_metadata, ephemeral_message. A body cannot open or close those either.
+const HOST_TAG = /<(\s*\/?\s*)(system-reminder|user-prompt-submit-hook|function_results|function_calls|task-notification|channel|command-name|command-message|command-args|local-command-stdout|system_message|user_request|additional_metadata|ephemeral_message)\b/gi;
 
 /**
  * Someone else's text with what no one can see taken out. One line (every
