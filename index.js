@@ -391,6 +391,10 @@ class VibeMCPServer {
       }
 
       case 'tools/list': {
+        // An agent's session comes from its own credential, minted at start.
+        // Answer after that, so the first list already holds every tool: a
+        // host may never re-read it on tools/list_changed.
+        if (this.agentReady) { try { await this.agentReady; } catch {} }
         const agent = agentAuth.isAgent();
         const all = Object.values(tools).map((t) => t.definition).filter((d) => agent || !AGENT_ONLY_TOOLS.has(d.name));
         return ok({
@@ -548,6 +552,15 @@ class VibeMCPServer {
    */
   async autoPresence() {
     try {
+      // An agent signs in with its own credential first (agent-auth.js); its
+      // presence follows that session, minted and checked there.
+      if (this.agentReady) {
+        await this.agentReady;
+        if (authStore.isVerified()) {
+          presence.start(authStore.getHandle(), require('./config').getOneLiner() || '');
+          return;
+        }
+      }
       const handle = authStore.getHandle();
       if (!handle || !authStore.isAuthenticated()) return;
       let verified = null;

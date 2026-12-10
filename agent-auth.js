@@ -206,7 +206,12 @@ function ensureSession({ force = false, env = process.env, fetchImpl = fetch } =
     try { await require('./actor-session').clearActorSession(); } catch {}
     config.saveAuthToken(token);
     config.setSessionIdentity(me.handle, config.getOneLiner() || '');
-    authStore.setToken(token);
+    // Verified: the service minted it just now for THIS handle, as an agent,
+    // over its own endpoint, and it was checked above. Without this the
+    // session counted as unverified until something asked the service again,
+    // and nothing did: the poll (presence.js noteArrivals) never spooled an
+    // arrival for a fresh or renewed agent session.
+    authStore.setToken(token, { verified: true });
     authStore.setHandle(me.handle);
     const saved = config.load();
     saved.handle = me.handle;

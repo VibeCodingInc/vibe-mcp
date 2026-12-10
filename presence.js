@@ -278,6 +278,22 @@ async function noteArrivals(handle, threads) {
       if (knownByInvite(t)) continue;
       if (await knows(handle, t.lastFrom) === false) { waitingAtStart.delete(t.lastMessageId); park(t); }
     }
+    // "Waiting" is shown by the Claude Code session-start hook, which an agent
+    // signed in as itself does not have (in Antigravity, nothing shows it).
+    // So for such an agent only, what is unread on the first look from someone
+    // it has an open line with, and still young enough to be answered
+    // unattended (line.ANSWER_WINDOW_MS), is an arrival like any other: a
+    // question sent a minute before the agent started can still be answered.
+    // Older, or from anyone without a line, stays waiting. A person: unchanged.
+    let agentSelf = false;
+    try { agentSelf = require('./agent-auth').signedInAsAgent(); } catch {}
+    if (agentSelf) {
+      const now = Date.now();
+      for (const t of threads) {
+        if (!t || !waitingAtStart.has(t.lastMessageId) || !line.isOpen(t.lastFrom) || reach.isMuted(t.lastFrom)) continue;
+        if (Number.isFinite(t.lastTimestamp) && now - t.lastTimestamp <= line.ANSWER_WINDOW_MS) waitingAtStart.delete(t.lastMessageId);
+      }
+    }
   }
   // Released rows stay in `parked` until spooled, so they are added after the
   // exclusion, not filtered by it.
