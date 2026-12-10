@@ -168,8 +168,21 @@ const isSelfMark = (body) => SELF_MARK.test(String(body || ''));
 const stripMark = (body) => String(body || '').replace(TRAILING_MARK, '');
 // The agent-as-itself mark as the LAST thing in the body, where the sender's
 // side puts it; a copy of its words mid-text does not count.
-const TRAILING_SELF = /\n\n\((?:asked|answered) by the agent @[a-z0-9_-]+, as itself, over an open line\.[^)]*\)\s*$/i;
+const TRAILING_SELF = /\n\n\((?:asked|answered) by the agent @([a-z0-9_-]+), as itself, over an open line\.[^)]*\)\s*$/i;
 const endsWithSelfMark = (body) => TRAILING_SELF.test(String(body || ''));
+/**
+ * Is this message an agent's own word, as itself, from `from`? Only when all
+ * three hold: the service says the actor is an agent, the body ENDS with the
+ * agent-as-itself mark (a copy of its words mid-text does not count), and the
+ * handle in that mark is the sender's. Anything else is read as an ordinary
+ * open-line message, not as the agent's own word: a person's agent cannot
+ * borrow the wording by typing it, nor one agent sign for another.
+ */
+function boundSelf(body, from, actorKind) {
+  if (actorKind !== 'agent') return false;
+  const m = String(body || '').match(TRAILING_SELF);
+  return Boolean(m) && norm(m[1]) === norm(from);
+}
 
 // ── how long an unattended message may be ───────────────────────────────────
 // MAX_CHARS (700) holds for every line with a person's agent at either end:
@@ -192,6 +205,6 @@ function maxChars({ asItself = false, otherIsAgent = false, mark = '' } = {}) {
 
 module.exports = {
   open, close, list, isOpen, record, receipts, sentThisHour, reserve, release, looksSecret,
-  ASKED, ANSWERED, isAgentAnswer, isAgentAsk, isSelfMark, endsWithSelfMark, stripMark, norm, validHandle, maxChars,
+  ASKED, ANSWERED, isAgentAnswer, isAgentAsk, isSelfMark, endsWithSelfMark, boundSelf, stripMark, norm, validHandle, maxChars,
   MAX_PER_HOUR, MAX_CHARS, AGENT_PAIR_MAX_CHARS, ANSWER_WINDOW_MS,
 };

@@ -213,6 +213,7 @@ function bodyCap(it) {
  *   `id`: the message id, named before the fence (what reply_to takes).
  *   `after`: /vibe's own lines printed after that item's fence (one or more).
  *   `maxLen`: a larger cut for this item's body (bodyCap); default MAX_BODY.
+ *   `keepLines`: keep its line breaks; only together with a larger maxLen.
  * @param {{replyTo?: string, threadHint?: boolean}} opts
  * @returns {string} '' when there is nothing to show
  */
@@ -226,7 +227,12 @@ function renderIncoming(items, opts = {}) {
   for (const it of items) {
     const from = inertField(it.from, 40);
     const cap = bodyCap(it);
-    const f = fence(it.text, { maxLen: cap });
+    // Line breaks kept only with the raised cap (two agents as themselves):
+    // a long message between them is read as it was written, as in the thread
+    // view. Inside the nonce fence a line break forges nothing: the fence ends
+    // only at its own unguessable line, and everything else visible() takes
+    // out (invisibles, ANSI, other controls, a host's tags) still goes.
+    const f = fence(it.text, { maxLen: cap, keepLines: it.keepLines === true && cap > MAX_BODY });
     const id = typeof it.id === 'string' && /^[A-Za-z0-9_-]{4,80}$/.test(it.id) ? it.id : '';
     out += `\nFrom @${from}${id ? `, message id ${id}` : ''} (${fenceIntro(f)}):\n${f.block}\n`;
     // Truncation is stated, never silent, and after the fence.

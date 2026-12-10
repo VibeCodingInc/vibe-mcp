@@ -831,6 +831,9 @@ async function getThreadWithRequest(makeRequest, myHandle, theirHandle) {
     id: m.id || null,
     from: m.from,
     isAgent: m.isAgent || m.is_agent || false,
+    // The service's actor kind for this message (#272), when served: what a
+    // line's agent-as-itself mark is checked against (line.js boundSelf).
+    actorKind: (m.actor && typeof m.actor.kind === 'string') ? m.actor.kind : null,
     body: m.body ?? m.text,
     // Reply linkage — served by the API since the v2 thread read; this mapper
     // silently dropped it, which is why no surface could render "in reply to".

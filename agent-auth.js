@@ -241,8 +241,35 @@ async function publicIdentity(handle, { fetchImpl = fetch } = {}) {
   } catch { return null; } finally { clearTimeout(timer); }
 }
 
+/**
+ * Do these two handles name the SAME operator, both as agents? The longer
+ * agent-pair message and its whole-body rendering (line.js AGENT_PAIR_MAX_CHARS)
+ * are for two agents one person runs on one task; a stranger's agent, or an
+ * agent whose operator is not served, gets the ordinary limit and cut.
+ *
+ * Each handle's served public identity is read once per process: an answer is
+ * kept, a failure is not (it is asked again next time). Unknown or failing
+ * reads as false.
+ */
+const _identities = new Map();
+async function identityCached(handle, opts) {
+  const h = norm(handle);
+  if (!HANDLE.test(h)) return null;
+  if (_identities.has(h)) return _identities.get(h);
+  const who = await publicIdentity(h, opts);
+  if (who && !who.missing) _identities.set(h, who);
+  return who && !who.missing ? who : null;
+}
+async function sameOperator(a, b, opts) {
+  try {
+    const [x, y] = await Promise.all([identityCached(a, opts), identityCached(b, opts)]);
+    return Boolean(x && y && x.kind === 'agent' && y.kind === 'agent' && x.operator && x.operator === y.operator);
+  } catch { return false; }
+}
+
 module.exports = {
+  sameOperator,
   signedInAsAgent,
   configured, isAgent, ensureSession, sessionState, publicIdentity, scrub, credentialForOperator, norm, HANDLE,
-  _resetForTest: () => { _secret = null; _secretProblem = null; _captured = false; _inFlight = null; },
+  _resetForTest: () => { _secret = null; _secretProblem = null; _captured = false; _inFlight = null; _identities.clear(); },
 };

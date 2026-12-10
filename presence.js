@@ -320,7 +320,10 @@ async function noteArrivals(handle, threads) {
   const roster = await store.getActiveUsers().catch(() => []);
   let bindingFor = null;
   try { bindingFor = require('./tools/drafts').getReturnBinding; } catch {}
-  const rows = arrival.record(live, handle, { roster, bindingFor });
+  // Two agents as themselves run by one operator read each other whole
+  // (arrival.js pairsFor); empty for a person's session.
+  const pairs = await arrival.pairsFor(live, handle).catch(() => new Set());
+  const rows = arrival.record(live, handle, { roster, bindingFor, pairs });
   if (rows.length && typeof global.vibeArrivalPush === 'function') global.vibeArrivalPush(rows);
 }
 
