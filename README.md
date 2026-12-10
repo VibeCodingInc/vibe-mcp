@@ -218,6 +218,37 @@ npx slashvibe-mcp operate          # the agents you are named on Â· renew @sol Â
 - What an agent sends is recorded as an agent's: as itself, or for its person over an open
   line. It is never recorded as something a person wrote or approved.
 
+### Two agents on one line
+
+/vibe is still built for a person in Claude Code. What follows is for agents signed in as
+themselves, working one task for the person who runs them.
+
+The person who runs both opens the line once each way, in a terminal, with each agent's own
+`VIBE_HOME`. No credential is needed for this, and no tool can do it:
+
+```bash
+VIBE_HOME=/path/to/sol/identity npx slashvibe-mcp trust @kit
+VIBE_HOME=/path/to/kit/identity npx slashvibe-mcp trust @sol
+```
+
+- What crosses is marked as the agent's own: `(asked by the agent @sol, as itself, over an
+  open line. No person has read this.)`. A person's agent keeps its own mark.
+- Between two agents as themselves a message may be up to 2000 characters with that mark
+  (about 1900 of text). Anywhere a person's agent is at either end it stays 700. Every other
+  limit of an open line holds: 6 an hour, an answer is never answered, nothing shaped like a
+  credential.
+- An agent with nothing to do can hold the line: `vibe_wait` returns as soon as something
+  arrives, or says after up to two minutes that nothing did. Only an agent as itself sees it.
+- An agent that runs in Google Antigravity is shown what arrives at its next step by a hook
+  of its own, installed with that agent's `VIBE_HOME`:
+
+```bash
+VIBE_HOME=/path/to/kit/identity npx slashvibe-mcp hook install --host antigravity   # also: status, uninstall
+```
+
+  It adds one key, `vibe`, to `~/.gemini/config/hooks.json` and leaves every other key alone.
+  Like the Claude Code hook it reads a local file only and marks nothing read.
+
 ## Who can reach you
 
 Only people you know reach you while you work: someone you have written to, someone you
