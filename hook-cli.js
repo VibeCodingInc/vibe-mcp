@@ -36,19 +36,30 @@ function hostOf(args) {
   return named ? String(named).toLowerCase() : null;
 }
 
+/** Every `--workspace <dir>` / `--workspace=<dir>`, in order. */
+function workspacesOf(args) {
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = String(args[i]);
+    if (a === '--workspace' && i + 1 < args.length) out.push(String(args[++i]));
+    else if (a.startsWith('--workspace=')) out.push(a.slice('--workspace='.length));
+  }
+  return out;
+}
+
 function antigravityLine(result) {
-  if (result.installed) return `/vibe Antigravity arrival hook (for an agent as itself) is installed.\n${result.path}\n${result.script}\n`;
-  if (result.other) return `/vibe Antigravity arrival hook: ${result.path} has a "vibe" entry for another identity directory, not this one.\n`;
+  if (result.installed) return `/vibe Antigravity arrival hook (for an agent as itself) is installed, key "${result.key}".\n${result.path}\n${result.script}\n${result.workspaces.length ? `It speaks only in: ${result.workspaces.join(', ')}\n` : ''}`;
+  if (result.other) return `/vibe Antigravity arrival hook: ${result.path} has a "${result.key}" entry that does not run this identity directory's hook.\n`;
   return '/vibe Antigravity arrival hook (for an agent as itself) is not installed.\n';
 }
 
-function runAntigravity(action) {
+function runAntigravity(action, args = []) {
   const { createAntigravityHookManager } = require('./antigravity-hook-settings');
   const manager = createAntigravityHookManager();
   if (action === 'install') {
-    const r = manager.install();
+    const r = manager.install({ workspaces: workspacesOf(args) });
     process.stdout.write(r.changed
-      ? `/vibe Antigravity arrival hook installed for this identity. In Antigravity, a message to this agent is shown at its next step; nothing is marked read.\n${r.path}\n`
+      ? `/vibe Antigravity arrival hook installed for this identity, key "${r.key}". In Antigravity, a message to this agent is shown at its next step, in one conversation working in ${r.workspaces.join(', ')}; nothing is marked read.\n${r.path}\n`
       : '/vibe Antigravity arrival hook was already installed.\n');
     return;
   }
@@ -59,14 +70,14 @@ function runAntigravity(action) {
     return;
   }
   if (action === 'status') { process.stdout.write(antigravityLine(manager.status())); return; }
-  throw new HookSettingsError('hook_command_invalid', { message: 'Usage: npx slashvibe-mcp hook <install|status|uninstall> [--host antigravity]' });
+  throw new HookSettingsError('hook_command_invalid', { message: 'Usage: npx slashvibe-mcp hook <install|status|uninstall> [--host antigravity --workspace <dir>]' });
 }
 
 async function run(args = []) {
   const action = args[0];
   const host = hostOf(args.slice(1));
   if (host !== null && action !== 'run') {
-    if (host === 'antigravity') return runAntigravity(action);
+    if (host === 'antigravity') return runAntigravity(action, args.slice(1));
     if (host !== 'claude-code' && host !== 'claude') {
       throw new HookSettingsError('hook_command_invalid', { message: `Unknown host "${host}". Hosts: claude-code (the default), antigravity.` });
     }
@@ -118,7 +129,7 @@ async function run(args = []) {
   }
 
   throw new HookSettingsError('hook_command_invalid', {
-    message: 'Usage: npx slashvibe-mcp hook <install|status|uninstall> [--host antigravity]',
+    message: 'Usage: npx slashvibe-mcp hook <install|status|uninstall> [--host antigravity --workspace <dir>]',
   });
 }
 

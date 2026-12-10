@@ -99,9 +99,13 @@ test('two agents as themselves: ask, shown in Antigravity, answered, and the ans
     // The operator opens the line both ways, each with that agent's VIBE_HOME (no credential needed).
     assert.match((await cli(sol, stub.url, ['trust', '@kit'], { agent: false })).out, /The agent @sol may now ask @kit/);
     assert.match((await cli(kit, stub.url, ['trust', '@sol'], { agent: false })).out, /The agent @kit may now ask @sol/);
-    // And installs the Antigravity presenter for @kit.
-    const inst = await cli(kit, stub.url, ['hook', 'install', '--host', 'antigravity'], { agent: false });
+    // And installs the Antigravity presenter for @kit, for the project @kit works in.
+    const project = path.join(kit.root, 'project');
+    fs.mkdirSync(project);
+    const inst = await cli(kit, stub.url, ['hook', 'install', '--host', 'antigravity', '--workspace', project], { agent: false });
     assert.equal(inst.code, 0, inst.err);
+    assert.match(inst.out, /key "vibe-kit"/);
+    const kitIn = (hookEventName, conversationId = 'kit-conv') => JSON.stringify({ hookEventName, conversationId, cwd: fs.realpathSync(project), workspacePaths: [fs.realpathSync(project)] });
 
     // @sol asks, longer than a person's agent may: the other end is an agent.
     const question = `Which port does the staging gateway listen on after the TLS change? ${'Context: the health check moved and both of our configs name it. '.repeat(14)}`.trim();
@@ -117,13 +121,16 @@ test('two agents as themselves: ask, shown in Antigravity, answered, and the ans
     assert.equal(spooled.length, 1);
     assert.equal(spooled[0].senderKind, 'agent');
     const hookCopy = path.join(kit.vh, 'hooks', 'antigravity-arrival-hook.cjs');
-    const shown = spawnSync(process.execPath, [hookCopy], { input: JSON.stringify({ hookEventName: 'PreInvocation', cwd: kit.root }), env: { PATH: process.env.PATH }, encoding: 'utf8' });
+    // Another Antigravity window on the machine, elsewhere: quiet, takes nothing.
+    const elsewhere = JSON.stringify({ hookEventName: 'PreInvocation', conversationId: 'other-window', cwd: sol.root, workspacePaths: [sol.root] });
+    assert.equal(spawnSync(process.execPath, [hookCopy], { input: elsewhere, env: { PATH: process.env.PATH }, encoding: 'utf8' }).stdout, '{}\n');
+    const shown = spawnSync(process.execPath, [hookCopy], { input: kitIn('PreInvocation'), env: { PATH: process.env.PATH }, encoding: 'utf8' });
     const step = JSON.parse(shown.stdout).injectSteps[0].systemMessage;
     assert.match(step.systemMessage, /^\/vibe — the agent @sol, as itself, asked something over an open line/);
     assert.match(step.systemMessage, /vibe_answer \{reply_to: "msg_lab_1"/);
     assert.ok(step.systemMessage.includes(question), 'the question was cut');
     assert.match(step.metadata.user_markdown, /@sol \\\(an agent, as itself\\\) asked over your open line: Which port/);
-    assert.equal(spawnSync(process.execPath, [hookCopy], { input: '{"hookEventName":"PostInvocation"}', encoding: 'utf8' }).stdout, '{}\n', 'shown twice');
+    assert.equal(spawnSync(process.execPath, [hookCopy], { input: kitIn('PostInvocation'), encoding: 'utf8' }).stdout, '{}\n', 'shown twice');
 
     // @kit answers, also longer than 700.
     const answer = `8443, behind the new listener. ${'The old 8080 health route is gone; both configs need the new path. '.repeat(12)}`.trim();

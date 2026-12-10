@@ -8,17 +8,37 @@
  * itself (agent-auth.js) that runs there: /vibe is still built for a person in
  * Claude Code, and nothing here is offered to one.
  *
- * Antigravity's hook contract, as a working hook on the same machine uses it
- * (vibe-room/hooks/antigravity-hook.cjs, which cites the host's hooks doc):
- * stdin is JSON with a camelCase `hookEventName` (SessionStart, PreInvocation,
- * PostInvocation); stdout is `{}` to say nothing, or one injected step:
+ * Antigravity's hook contract, from its own doc (agy-customizations
+ * docs/hooks.md, shipped with Antigravity under ~/.gemini/antigravity-cli/
+ * builtin/skills/): stdin is one JSON object with camelCase keys, among them
+ * `hookEventName`, `conversationId`, `workspacePaths` and `cwd` (the agent's
+ * working directory); stdout is one JSON object: `{}` to say nothing, or
  *
- *   {"injectSteps":[{"systemMessage":{"systemMessage":"<for the agent>",
- *                    "metadata":{"user_markdown":"<for the person watching>"}}}]}
+ *   {"injectSteps":[{"systemMessage":{"systemMessage":"<for the model>",
+ *                    "metadata":{"user_markdown":"<shown, never read by the model>"}}}]}
+ *
+ * and, after PostInvocation only, "terminationBehavior": "force_continue" to
+ * run the model again. The command runs through `sh -c`; `timeout` is seconds.
+ *
+ * WHO it speaks to. A hooks.json in ~/.gemini/config runs in EVERY Antigravity
+ * window on the machine and in the subagents they spawn (measured: seven
+ * windows and their subagents all raced for the same `.shown` claim, and the
+ * agent the message was for never saw it). So it says nothing, and claims
+ * nothing, unless:
+ *   - the agent's cwd, or one of its workspace paths, is inside a workspace
+ *     recorded for this identity at install (`--workspace`, antigravity.json
+ *     beside the spool); and
+ *   - its conversationId is the one holding this identity: the first
+ *     conversation to run here is recorded as the holder, and another is
+ *     quiet while the holder has run within HOLD_MS; after that it may take
+ *     over. No conversationId, no output. The doc names no field that tells a
+ *     subagent from its parent; a subagent has its own conversation, and this
+ *     is what keeps it, or a sibling window, from taking the arrival.
  *
  * Same cost discipline as the Claude Code hook: NO dependencies, NO network,
- * NO credentials. One readdir when the spool is empty. It is installed as a
- * COPY at <VIBE_HOME>/hooks/antigravity-arrival-hook.cjs (antigravity-hook-
+ * NO credentials. One small read (antigravity.json) and one readdir when the
+ * spool is empty; the holder's record is rewritten at most once a minute. It
+ * is installed as a COPY at <VIBE_HOME>/hooks/antigravity-arrival-hook.cjs (antigravity-hook-
  * settings.js), so the spool is the sibling directory and the copy reads the
  * identity it was installed for. It needs nothing else from the package: a
  * Claude Code hook being removed must not break it, which is why the few
@@ -49,14 +69,15 @@ const EVENTS = new Set(['SessionStart', 'PreInvocation', 'PostInvocation']);
 function quiet() { process.stdout.write('{}\n'); }
 
 /**
- * Up to `max` rows: unclaimed, well-formed, under a day old, claimed here.
+ * Up to `max` rows: unclaimed, well-formed, under a day old, oldest first (by
+ * when they were spooled, `row.at`), claimed here.
  *
  * Skipped and left unclaimed, for the presenter they belong to: a row made for
  * one Claude Code session (`row.session`: who is near, after that person said
  * they were stuck) and a reply a person drafted and left unchosen (`kind:
- * 'unsent'`). `arrivalsOnly` (vibe_wait) also leaves every other note the
- * package writes for a person to see (a row with any `kind`, such as `told`):
- * an agent waiting on the line is waiting for something that ARRIVED.
+ * 'unsent'`). `arrivalsOnly` (this hook and vibe_wait) also leaves every other
+ * note the package writes for a person to see (a row with any `kind`, such as
+ * `told`): an agent is shown only what ARRIVED.
  *
  * A row is claimed only once it has been read and checked, and every row
  * claimed is returned: nothing is claimed here that is then not shown.
@@ -65,9 +86,9 @@ function take(dir, now = Date.now(), { max = MAX, arrivalsOnly = false } = {}) {
   let names;
   try { names = fs.readdirSync(dir); } catch { return []; }
   const shown = new Set(names.filter((n) => n.endsWith('.shown')).map((n) => n.slice(0, -6)));
-  const rows = [];
-  for (const name of names.sort()) {
-    if (!name.endsWith('.json') || rows.length >= max) continue;
+  const ready = [];
+  for (const name of names) {
+    if (!name.endsWith('.json')) continue;
     const id = name.slice(0, -5);
     if (shown.has(id) || !SAFE_ID.test(id)) continue;
     let row;
@@ -75,10 +96,65 @@ function take(dir, now = Date.now(), { max = MAX, arrivalsOnly = false } = {}) {
     if (!row || typeof row !== 'object' || typeof row.context !== 'string' || !(now - row.at <= TTL_MS)) continue;
     if (typeof row.session === 'string' || row.kind === 'unsent') continue;
     if (arrivalsOnly && row.kind !== undefined && row.kind !== null) continue;
+    ready.push({ id, row });
+  }
+  ready.sort((a, b) => a.row.at - b.row.at || (a.id < b.id ? -1 : 1));
+  const rows = [];
+  for (const { id, row } of ready) {
+    if (rows.length >= max) break;
     try { fs.closeSync(fs.openSync(path.join(dir, `${id}.shown`), 'wx', 0o600)); } catch { continue; }
     rows.push(row);
   }
   return rows;
+}
+
+// ── who this hook speaks to (see the header) ────────────────────────────────
+const HOLD_MS = 30 * 60 * 1000;    // a holder that ran this recently keeps the identity
+const TOUCH_MS = 60 * 1000;        // the holder's record is rewritten at most once a minute
+const SAFE_CONVERSATION = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+function readState(file) {
+  try {
+    const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return s && typeof s === 'object' && Array.isArray(s.workspaces) ? s : null;
+  } catch { return null; }
+}
+
+function writeState(file, state) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+}
+
+function real(p) {
+  try { return fs.realpathSync(p); } catch { return path.resolve(p); }
+}
+
+/** Is the agent's cwd or one of its workspace paths inside a recorded workspace? */
+function inScope(input, workspaces) {
+  const mine = workspaces.filter((w) => typeof w === 'string' && path.isAbsolute(w));
+  if (mine.length === 0) return false;
+  const theirs = [input.cwd, ...(Array.isArray(input.workspacePaths) ? input.workspacePaths : [])]
+    .filter((p) => typeof p === 'string' && path.isAbsolute(p)).slice(0, 20).map(real);
+  return theirs.some((p) => mine.some((w) => p === w || p.startsWith(w.endsWith(path.sep) ? w : w + path.sep)));
+}
+
+/**
+ * Does this conversation hold the identity? Takes it if nobody holds it, or
+ * the holder has not run within HOLD_MS. The record is re-read after a write,
+ * so of two conversations taking over at once only the one written last holds.
+ */
+function holds(file, state, conversationId, now = Date.now()) {
+  const h = state.holder && typeof state.holder === 'object' ? state.holder : null;
+  const at = h && Number.isFinite(h.at) ? h.at : 0;
+  if (h && h.conversationId === conversationId) {
+    if (now - at >= TOUCH_MS) { try { writeState(file, { ...state, holder: { conversationId, at: now } }); } catch {} }
+    return true;
+  }
+  if (h && now - at < HOLD_MS) return false;
+  try { writeState(file, { ...state, holder: { conversationId, at: now } }); } catch { return false; }
+  const after = readState(file);
+  return Boolean(after && after.holder && after.holder.conversationId === conversationId);
 }
 
 // ── the line the person sees ────────────────────────────────────────────────
@@ -108,7 +184,8 @@ function shownLine(row, now = Date.now()) {
 }
 
 /**
- * Antigravity renders `user_markdown` as markdown, and the line carries other
+ * Antigravity renders `user_markdown` as markdown (the doc: "the UI renders it
+ * inline"; the model never reads it), and the line carries other
  * people's words. Rendered, `![](https://...)` would fetch a URL when it is
  * shown (telling its owner the message was seen) and `[text](url)` would put
  * a link of theirs on screen. So every markdown and HTML character is shown
@@ -122,9 +199,15 @@ function main() {
   let input = {};
   try { input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); } catch { return quiet(); }
   if (!input || typeof input !== 'object' || !EVENTS.has(input.hookEventName)) return quiet();
+  const conversationId = typeof input.conversationId === 'string' && SAFE_CONVERSATION.test(input.conversationId) ? input.conversationId : null;
+  if (!conversationId) return quiet();
   const dir = process.env.VIBE_ARRIVALS_DIR || path.join(__dirname, '..', 'arrivals');
+  const stateFile = path.join(dir, '..', 'antigravity.json');
+  const state = readState(stateFile);
+  if (!state || !inScope(input, state.workspaces)) return quiet();
   const now = Date.now();
-  const rows = take(dir, now);
+  if (!holds(stateFile, state, conversationId, now)) return quiet();
+  const rows = take(dir, now, { arrivalsOnly: true });
   if (rows.length === 0) return quiet();
   const context = rows.map((r) => r.context).join('\n\n');
   const shown = rows.map((r) => { try { return shownLine(r, now); } catch { return ''; } })
@@ -136,8 +219,11 @@ function main() {
         ...(shown ? { metadata: { user_markdown: shown } } : {}),
       },
     }],
+    // After the model's turn: run it again, so what arrived is read now
+    // rather than at whatever comes next. Only when something was shown.
+    ...(input.hookEventName === 'PostInvocation' ? { terminationBehavior: 'force_continue' } : {}),
   }) + '\n');
 }
 
 if (require.main === module) { try { main(); } catch { quiet(); } }
-module.exports = { take, shownLine, headerLine, ago, asText, CTRL, TTL_MS, MAX, SAFE_ID, EVENTS };
+module.exports = { take, inScope, holds, readState, shownLine, headerLine, ago, asText, CTRL, TTL_MS, MAX, SAFE_ID, EVENTS, HOLD_MS, TOUCH_MS };

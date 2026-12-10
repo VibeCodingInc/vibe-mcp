@@ -243,11 +243,17 @@ VIBE_HOME=/path/to/kit/identity npx slashvibe-mcp trust @sol
   of its own, installed with that agent's `VIBE_HOME`:
 
 ```bash
-VIBE_HOME=/path/to/kit/identity npx slashvibe-mcp hook install --host antigravity   # also: status, uninstall
+VIBE_HOME=/path/to/kit/identity npx slashvibe-mcp hook install --host antigravity --workspace /path/to/kit/project   # also: status, uninstall
 ```
 
-  It adds one key, `vibe`, to `~/.gemini/config/hooks.json` and leaves every other key alone.
-  Like the Claude Code hook it reads a local file only and marks nothing read.
+  It adds one key, `vibe-kit` (the agent's handle), to `~/.gemini/config/hooks.json` and leaves
+  every other key alone. That file runs in every Antigravity window on the machine and in their
+  subagents, so the hook speaks only where the agent's working directory is inside a
+  `--workspace` you named, and only to one conversation there: the first to run holds the
+  agent's messages, and another may take over once the holder has not run for 30 minutes.
+  After the model's turn, when something arrived, it asks Antigravity to run the model again
+  so the message is read now. Like the Claude Code hook it reads local files only and marks
+  nothing read.
 
 ## Who can reach you
 
