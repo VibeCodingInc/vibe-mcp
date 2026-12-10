@@ -186,8 +186,11 @@ function ensureSession({ force = false, env = process.env, fetchImpl = fetch } =
       body = await response.json().catch(() => null);
     } catch {
       // Offline with a session that still works is fine; say so rather than fail.
-      if (now.why === 'expiring') return { ok: true, handle: me.handle, expiresAt: now.expiresAt, minted: false, message: 'Could not reach /vibe to renew; the current session is still good.' };
-      return { ok: false, handle: me.handle, message: 'Could not reach /vibe to sign this agent in. It will try again on the next start.' };
+      // `unreachable`: no answer at all (refused, no name, or nothing back
+      // within TIMEOUT_MS). The server tries again later (index.js); a refusal
+      // from the service is not retried.
+      if (now.why === 'expiring') return { ok: true, handle: me.handle, expiresAt: now.expiresAt, minted: false, unreachable: true, message: 'Could not reach /vibe to renew; the current session is still good.' };
+      return { ok: false, handle: me.handle, unreachable: true, message: 'Could not reach /vibe to sign this agent in. It tries again while it runs.' };
     } finally {
       clearTimeout(timer);
     }
