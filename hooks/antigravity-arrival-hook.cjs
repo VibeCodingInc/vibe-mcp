@@ -23,7 +23,7 @@
  * identity it was installed for. It needs nothing else from the package: a
  * Claude Code hook being removed must not break it, which is why the few
  * pieces it shares with that hook are copied here and pinned equal by a test
- * (tools/_agent-pair.test.js), not required from it.
+ * (tools/_antigravity-hook.test.js), not required from it.
  *
  * Presentation only, exactly as in Claude Code: a message is claimed once per
  * machine with an atomic `wx` `<id>.shown` file (the same file the Claude Code
