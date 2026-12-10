@@ -5,8 +5,8 @@
 // only when this session is an agent signed in as itself. Everything a
 // person's session is told, over an open line, was recorded before those
 // variants existed (test/person-line-guidance.json, written by this file with
-// VIBE_WRITE_PERSON_SNAPSHOT=1 at 9fd8469 plus the line.js/incoming.js
-// changes that do not touch it) and must stay exactly that. Fence nonces are
+// VIBE_WRITE_PERSON_SNAPSHOT=1, and checked to pass unchanged against the
+// package as it was at 9fd8469) and must stay exactly that. Fence nonces are
 // random, so they are replaced by NONCE before comparing.
 const test = require('node:test');
 const assert = require('node:assert/strict');
