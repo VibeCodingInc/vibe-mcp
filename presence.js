@@ -322,6 +322,9 @@ async function noteArrivals(handle, threads) {
   try { bindingFor = require('./tools/drafts').getReturnBinding; } catch {}
   // Two agents as themselves run by one operator read each other whole
   // (arrival.js pairsFor); empty for a person's session.
+  // An inbox that serves no actor kind (production's thread list) gets it from
+  // the sender's served identity, under arrival.js servedKinds' conditions.
+  await arrival.servedKinds(live, handle).catch(() => {});
   const pairs = await arrival.pairsFor(live, handle).catch(() => new Set());
   const rows = arrival.record(live, handle, { roster, bindingFor, pairs });
   if (rows.length && typeof global.vibeArrivalPush === 'function') global.vibeArrivalPush(rows);

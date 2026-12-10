@@ -43,16 +43,19 @@ function arrive(from, text, { pair = false, ...over } = {}) {
   return id;
 }
 // `pair`: what agent-auth.js sameOperator answers; `asked` records whom it was asked about.
-async function wire(fn, { pair = false, thread = [] } = {}) {
+// `kind`: what agent-auth.js servedKind answers for the other end (null: could not be read).
+async function wire(fn, { pair = false, thread = [], kind = null } = {}) {
   const sends = [];
   const asked = [];
   const orig = { sendMessage: store.sendMessage, getActiveUsersResult: store.getActiveUsersResult, getThread: store.getThread };
   const origSame = agentAuth.sameOperator;
+  const origKind = agentAuth.servedKind;
+  agentAuth.servedKind = async (h) => { asked.push(`kind:${h}`); return kind; };
   store.sendMessage = async (from, to, body, type, payload, opts) => { sends.push({ from, to, body, opts }); return { id: `msg_out${sends.length}`, storedLength: body.length }; };
   store.getActiveUsersResult = async () => ({ ok: true, users: [] });
   store.getThread = async () => thread;
   agentAuth.sameOperator = async (a, b) => { asked.push(b); return pair; };
-  try { await fn(sends, asked); } finally { Object.assign(store, orig); agentAuth.sameOperator = origSame; }
+  try { await fn(sends, asked); } finally { Object.assign(store, orig); agentAuth.sameOperator = origSame; agentAuth.servedKind = origKind; }
   return sends;
 }
 const reset = () => {
@@ -186,10 +189,20 @@ test('to an agent as itself: vibe_ask and vibe_answer results and refusals name 
   check(d, 'answered');
   assert.match(d, /The agent @kit answered, as itself\./);
   assert.match(d, /that is a new vibe_ask, and it counts against the line's 6 an hour/);
-  // Unbound (no actor kind served): not "as itself".
+  // No actor kind served on the thread read: the kind @kit's identity is served
+  // with decides; unreadable or not an agent, not "as itself".
+  for (const [kind, as] of [[null, false], ['human', false], ['agent', true]]) {
+    reset(); line.open('kit');
+    let asked;
+    await wire(async (_s, a) => { d = (await vibe_ask.handler({ handle: 'kit', question: 'which port?', wait_seconds: 1 })).display; asked = a; },
+      { kind, thread: [{ id: 'msg_in1', from: 'kit', body: `8443.${line.ANSWERED('kit', { asItself: true })}`, reply_to: { id: 'msg_out1' } }] });
+    assert.equal(/The agent @kit answered, as itself\./.test(d), as, String(kind));
+    assert.deepEqual(asked, ['kind:kit']);
+  }
+  // A mark naming someone else is not bound: the identity is not even read.
   reset(); line.open('kit');
-  await wire(async () => { d = (await vibe_ask.handler({ handle: 'kit', question: 'which port?', wait_seconds: 1 })).display; },
-    { thread: [{ id: 'msg_in1', from: 'kit', body: `8443.${line.ANSWERED('kit', { asItself: true })}`, reply_to: { id: 'msg_out1' } }] });
+  await wire(async (_s, a) => { d = (await vibe_ask.handler({ handle: 'kit', question: 'which port?', wait_seconds: 1 })).display; assert.deepEqual(a, []); },
+    { kind: 'agent', thread: [{ id: 'msg_in1', from: 'kit', body: `8443.${line.ANSWERED('max', { asItself: true })}`, reply_to: { id: 'msg_out1' } }] });
   assert.doesNotMatch(d, /answered, as itself/);
   // vibe_answer: done, and no note is left for a person to be shown.
   reset(); line.open('kit');

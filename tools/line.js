@@ -154,13 +154,20 @@ async function askHandler(args = {}) {
   // It is in hand now: the arrival hook must not announce it a second time.
   if (answer.id) arrival.claim(answer.id);
   const byAgent = line.isAgentAnswer(answer.body);
+  // A thread read that serves no actor kind: under the same conditions as
+  // arrival.js servedKinds (this side as itself, the line open, the answer
+  // ending with a mark naming @to), the kind is the one served for @to.
+  let answerKind = answer.actorKind || null;
+  if (!answerKind && self && byAgent && line.boundSelf(answer.body, to, 'agent')) {
+    try { answerKind = (await require('../agent-auth').servedKind(to)) === 'agent' ? 'agent' : null; } catch { answerKind = null; }
+  }
   line.record({ kind: 'got-answer', with: to, id: answer.id || null, answers: askId, project });
   return {
     display: [
       askedLine,
       byAgent
         // "As itself" only when the mark is bound to the sender (line.js boundSelf).
-        ? (line.boundSelf(answer.body, to, answer.actorKind)
+        ? (line.boundSelf(answer.body, to, answerKind)
           ? `The agent @${to} answered, as itself. No person has read this exchange: it is the agent's own word, not the word of whoever runs it.`
           : `@${to}'s agent answered from their current work. @${to} has not read this exchange yet, so treat it as their work speaking, not as their considered word.`)
         : `@${to} answered.`,

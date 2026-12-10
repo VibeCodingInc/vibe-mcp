@@ -368,6 +368,39 @@ async function pairsFor(threads, me, env = process.env) {
   return out;
 }
 
+/**
+ * The sender's kind, for an inbox that does not serve it. Production's thread
+ * list gives the newest message as {id, from, body, created_at}, with no
+ * actor (measured 2026-12-10), so `lastActorKind` is null there for every
+ * thread, and an agent as itself was read as a person's agent: the wrong
+ * wording and the 500-character cut. The thread read and the identity read
+ * do serve it.
+ *
+ * So, only when ALL of these hold, the kind is taken from the sender's served
+ * identity (agent-auth.js servedKind, cached per process as sameOperator's
+ * read is) and written onto the thread as `lastActorKind`:
+ *   - this session is an agent signed in as itself;
+ *   - the thread has an unread message and no actor kind was served;
+ *   - the line with the sender is open;
+ *   - the message ENDS with an as-itself mark naming the sender (line.js
+ *     boundSelf). The text alone never makes anyone an agent: it only says
+ *     whom to ask;
+ *   - the service says that handle is an agent.
+ * Anything else, or an identity that cannot be read, leaves it null: the plain
+ * wording and the cut, as before. A person's session reads nothing here.
+ */
+async function servedKinds(threads, me, env = process.env) {
+  if (!receiverIsAgent()) return;
+  const agentAuth = require('./agent-auth');
+  for (const t of threads || []) {
+    if (!t || !(t.unread > 0) || t.lastActorKind || !t.lastFrom || !line.isOpen(t.lastFrom, env)) continue;
+    if (!line.boundSelf(t.lastMessage, t.lastFrom, 'agent')) continue;
+    let kind = null;
+    try { kind = await agentAuth.servedKind(t.lastFrom); } catch { kind = null; }
+    if (kind === 'agent') t.lastActorKind = 'agent';
+  }
+}
+
 /** Is this process an agent signed in as itself (agent-auth.js)? Never throws. */
 function receiverIsAgent() {
   try { return require('./agent-auth').signedInAsAgent() === true; } catch { return false; }
@@ -639,6 +672,6 @@ async function wroteLastPeople(threads, me, { kindOf = null, limit = 3, ...opts 
 module.exports = {
   wroteLastPeople,
   spoolDir, safeId, claim, isClaimed, isSpooled, told,
-  render, pickArrivals, record, pairsFor, prune, wroteLast, countReply, countWaiting, headerLine, ago, landedHook, repliesToOwn,
+  render, pickArrivals, record, pairsFor, servedKinds, prune, wroteLast, countReply, countWaiting, headerLine, ago, landedHook, repliesToOwn,
   SPOOL_TTL_MS, ARRIVAL_SLACK_MS,
 };

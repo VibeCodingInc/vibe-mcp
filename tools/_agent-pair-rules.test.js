@@ -156,3 +156,49 @@ test('pairsFor asks only for an agent as itself, only about agents over an open 
     assert.deepEqual(asked, [], 'a person\'s server read an identity');
   } finally { agentAuth.sameOperator = orig; agentAuth.signedInAsAgent = origSelf; line.close('kit'); line.close('ben'); }
 });
+
+test('servedKinds: an inbox with no actor kind (production\'s thread list) takes it from the sender\'s served identity, and only when every condition holds', async () => {
+  for (const h of line.list()) line.close(h);
+  line.open('kit'); line.open('ben'); line.open('ivy');
+  const asked = [];
+  const orig = agentAuth.servedKind;
+  const origSelf = agentAuth.signedInAsAgent;
+  agentAuth.signedInAsAgent = () => true;
+  const served = { kit: 'agent', ben: 'human', ivy: null, max: 'agent' };
+  agentAuth.servedKind = async (h) => { asked.push(h); return served[h]; };
+  const mk = () => [
+    { lastFrom: 'kit', unread: 1, lastActorKind: null, lastMessage: `which port?${line.ASKED('kit', { asItself: true })}` },   // all hold
+    { lastFrom: 'ben', unread: 1, lastActorKind: null, lastMessage: `which port?${line.ASKED('ben', { asItself: true })}` },   // served human
+    { lastFrom: 'ivy', unread: 1, lastActorKind: null, lastMessage: `which port?${line.ASKED('ivy', { asItself: true })}` },   // identity unreadable
+    { lastFrom: 'max', unread: 1, lastActorKind: null, lastMessage: `which port?${line.ASKED('max', { asItself: true })}` },   // no line
+    { lastFrom: 'kit', unread: 1, lastActorKind: null, lastMessage: `which port?${line.ASKED('ben', { asItself: true })}` },   // mark names another
+    { lastFrom: 'kit', unread: 1, lastActorKind: null, lastMessage: `(asked by the agent @kit, as itself, over an open line.) and more` }, // mark not at the end
+    { lastFrom: 'kit', unread: 1, lastActorKind: null, lastMessage: 'which port?' },                                          // no mark: text alone
+    { lastFrom: 'kit', unread: 0, lastActorKind: null, lastMessage: `x${line.ASKED('kit', { asItself: true })}` },             // nothing unread
+    { lastFrom: 'kit', unread: 1, lastActorKind: 'human', lastMessage: `x${line.ASKED('kit', { asItself: true })}` },          // served on the list: kept
+  ];
+  try {
+    const threads = mk();
+    await arrival.servedKinds(threads, 'sol');
+    assert.deepEqual(threads.map((t) => t.lastActorKind), ['agent', null, null, null, null, null, null, null, 'human']);
+    assert.deepEqual(asked, ['kit', 'ben', 'ivy']);
+    // A person's session: nothing read, nothing changed.
+    agentAuth.signedInAsAgent = () => false;
+    asked.length = 0;
+    const theirs = mk();
+    await arrival.servedKinds(theirs, 'sol');
+    assert.deepEqual(theirs, mk());
+    assert.deepEqual(asked, [], 'a person\'s server read an identity');
+  } finally { agentAuth.servedKind = orig; agentAuth.signedInAsAgent = origSelf; for (const h of ['kit', 'ben', 'ivy']) line.close(h); }
+});
+
+test('servedKind is the same cached identity read sameOperator makes; unreadable is null', async () => {
+  agentAuth._resetForTest();
+  let reads = 0;
+  const fetchImpl = async (url) => { reads++; const h = decodeURIComponent(url.split('/').pop()); return h === 'gone' ? { ok: false, status: 500 } : { ok: true, status: 200, json: async () => ({ handle: h, kind: 'agent', operator: 'og' }) }; };
+  assert.equal(await agentAuth.servedKind('kit', { fetchImpl }), 'agent');
+  assert.equal(await agentAuth.sameOperator('kit', 'sol', { fetchImpl }), true);
+  assert.equal(reads, 2, 'kit was read twice');
+  assert.equal(await agentAuth.servedKind('gone', { fetchImpl }), null);
+  agentAuth._resetForTest();
+});

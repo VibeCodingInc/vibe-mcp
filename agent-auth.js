@@ -270,8 +270,17 @@ async function sameOperator(a, b, opts) {
   } catch { return false; }
 }
 
+/**
+ * What the service serves as this handle's kind ('agent', 'human', 'other'),
+ * or null when it cannot be read. The same cached read sameOperator makes.
+ */
+async function servedKind(handle, opts) {
+  try { const who = await identityCached(handle, opts); return who ? who.kind : null; } catch { return null; }
+}
+
 module.exports = {
   sameOperator,
+  servedKind,
   signedInAsAgent,
   configured, isAgent, ensureSession, sessionState, publicIdentity, scrub, credentialForOperator, norm, HANDLE,
   _resetForTest: () => { _secret = null; _secretProblem = null; _captured = false; _inFlight = null; _identities.clear(); },
