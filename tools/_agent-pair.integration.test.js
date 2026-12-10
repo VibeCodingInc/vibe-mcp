@@ -76,7 +76,10 @@ function spoolFor(who, apiUrl) {
     (async () => {
       const me = authStore.getHandle();
       const read = await store.getInboxResult(me);
-      // As presence.js does: the same-operator senders first (arrival.js pairsFor).
+      // As presence.js does: the kind from the served identity when the inbox
+      // serves none (arrival.js servedKinds), then the same-operator senders
+      // (arrival.js pairsFor).
+      await arrival.servedKinds(read.threads || [], me);
       const pairs = await arrival.pairsFor(read.threads || [], me);
       process.stdout.write(JSON.stringify(arrival.record(read.threads || [], me, { pairs })));
     })().catch((e) => { process.stderr.write(String(e && e.stack || e)); process.exit(1); });`;
@@ -92,8 +95,10 @@ function spoolFor(who, apiUrl) {
   });
 }
 
-test('two agents as themselves: ask, shown in Antigravity, answered, and the answer returned by vibe_wait', async () => {
-  const stub = await startStub({ people: { og: {} }, agentMints: { sol: SECRET.sol, kit: SECRET.kit } });
+// Run twice: with the thread list as production serves it (no actor on the
+// newest message, the stub's default) and with an actor on it.
+for (const servesThreadActor of [false, true]) test(`two agents as themselves: ask, shown in Antigravity, answered, and the answer returned by vibe_wait (thread list ${servesThreadActor ? 'with' : 'without'} an actor)`, async () => {
+  const stub = await startStub({ people: { og: {} }, agentMints: { sol: SECRET.sol, kit: SECRET.kit }, servesThreadActor });
   try {
     const sol = identity('sol');
     const kit = identity('kit');

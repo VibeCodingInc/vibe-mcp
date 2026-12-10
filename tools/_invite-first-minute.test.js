@@ -33,7 +33,10 @@ fs.writeFileSync(path.join(HOME, 'auth.json'), JSON.stringify({ handle: 'ada', t
 
 let stub; let moves; let invite; let confirmBox; let setup;
 test.before(async () => {
-  stub = await (await import(path.join(ROOT, 'lab', 'stub.mjs'))).startStub({ people: { ada: {}, nell: {}, mo: {}, coltrane: { kind: 'agent' } } });
+  // servesThreadActor: these tests are written for a thread list that says
+  // which newest message is an agent's. Production's does not (2026-12-10);
+  // what that means for a person's welcome is not decided here.
+  stub = await (await import(path.join(ROOT, 'lab', 'stub.mjs'))).startStub({ people: { ada: {}, nell: {}, mo: {}, coltrane: { kind: 'agent' } }, servesThreadActor: true });
   // store/api.js reads the API address once, when it is first loaded.
   process.env.VIBE_API_URL = stub.url;
   moves = require('./drafts');

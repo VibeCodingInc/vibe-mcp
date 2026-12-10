@@ -4,7 +4,7 @@
 import http from 'node:http';
 import { createHash } from 'node:crypto';
 
-export function startStub({ people = {}, agentMints = {}, servesInvitedByYou = true } = {}) {
+export function startStub({ people = {}, agentMints = {}, servesInvitedByYou = true, servesThreadActor = false } = {}) {
   // Invitations, as the platform keeps them: a code minted on the inviter's
   // account, redeemed once by a newly signed-in person (redeem() stands in for
   // that sign-in). The inbox then says invited_by_you on the inviter's row for
@@ -48,7 +48,11 @@ export function startStub({ people = {}, agentMints = {}, servesInvitedByYou = t
       return {
         id: tid(me, p), with: p, message_count: ms.length,
         unread: ms.filter((m) => m.from === p && m.seq > read).length,
-        last_message: { id: last.id, from: last.from, body: last.body, created_at: last.created_at, actor: shape(last).actor },
+        // Production's thread list serves the newest message as {id, from, body,
+        // created_at} and no actor (measured 2026-12-10); the thread read
+        // (shape(), below) does serve it. servesThreadActor: true models a
+        // platform whose list carries it too.
+        last_message: { id: last.id, from: last.from, body: last.body, created_at: last.created_at, ...(servesThreadActor ? { actor: shape(last).actor } : {}) },
         preferences: { archived: false, muted: false, pinned: false },
         ...(servesInvitedByYou ? { invited_by_you: invitedBy(me).has(p) } : {}),
       };
