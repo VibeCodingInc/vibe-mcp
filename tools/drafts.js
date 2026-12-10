@@ -503,10 +503,29 @@ function tooManyBlankLines(text) {
   return false;
 }
 
+/**
+ * An agent signed in as itself, writing to someone it has an open line with.
+ * Its own drafts go out with no person choosing Send (turnCheck:
+ * agent_identity), so over a line they would skip every limit the line sets
+ * (6 an hour, the length, the credential check, the answer window, an answer
+ * never answered). It uses vibe_ask and vibe_answer there instead. With no
+ * open line, and in a person's session, nothing changes.
+ */
+function lineRefusal(to) {
+  if (!to || !isAgentIdentity()) return null;
+  let open = false;
+  try { open = require('../line').isOpen(to); } catch { open = false; }
+  if (!open) return null;
+  const h = String(to).replace(/^@+/, '').toLowerCase();
+  return `Not prepared: you have an open line with @${h}. Over it, ask with vibe_ask and answer with vibe_answer, which keep the line's limits. Nothing was sent.`;
+}
+
 async function draftHandler(args, ctx = {}) {
   const initCheck = requireInit();
   if (initCheck) return initCheck;
   const me = config.getHandle();
+  const overLine = lineRefusal(args && typeof args.handle === 'string' ? args.handle.trim() : null);
+  if (overLine) return { display: overLine, data: { sent: false, definite: true, reason: 'open_line' } };
   // CRLF is one line break written two ways: stored as LF, so what is checked,
   // previewed and sent is the same text. A lone CR stays a hidden character.
   const rawMessage = typeof (args && args.message) === 'string' ? args.message.replace(/\r\n/g, '\n') : '';
@@ -1330,6 +1349,9 @@ async function send(args, { byPerson, ctx = {} }) {
     if (!d) return { display: `No draft ${id} — nothing sent. Open it with vibe_prepare first.` };
     const no = cannotSend(d, rev, me);
     if (no) return { display: no };
+    // A draft made before the line was opened goes the line's way too.
+    const overLine = byPerson ? null : lineRefusal(d.to);
+    if (overLine) return { display: overLine.replace('Not prepared', 'Not sent'), data: { sent: false, definite: true, reason: 'open_line' } };
     // A box was opened for this draft and not accepted: a request that offers
     // no box does not get around it. It needs showing again (and a turn).
     if (!byPerson && !isAgentIdentity() && boxBlocked(d)) return { display: BOX_NOT_ACCEPTED_FOR(d), data: { sent: false, definite: true, reason: 'box_not_accepted' } };

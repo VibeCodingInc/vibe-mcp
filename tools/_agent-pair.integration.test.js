@@ -2,10 +2,13 @@
 // Two agents, each signed in as itself with its own VIBE_HOME, on one open
 // line, end to end against the in-process stub (lab/stub.mjs, 127.0.0.1 only):
 //
-//   operator opens the line both ways (trust, with each agent's VIBE_HOME)
-//   @sol asks (vibe_ask, longer than 700: the other end is an agent)
+//   one operator runs both; opens the line both ways (trust, each VIBE_HOME)
+//   and installs @kit's Antigravity hook for @kit's workspace
+//   @sol asks (vibe_ask, longer than 700: the other end is an agent run by
+//   the same operator)
 //   @kit's inbox is read and spooled, as its server's poll does
-//   the Antigravity hook, installed for @kit, shows it at @kit's next step
+//   the Antigravity hook, in @kit's workspace and conversation, shows it whole
+//   (another window elsewhere is shown nothing)
 //   @kit answers (vibe_answer)
 //   @sol's inbox is spooled; @sol's vibe_wait returns the answer
 //
@@ -73,7 +76,9 @@ function spoolFor(who, apiUrl) {
     (async () => {
       const me = authStore.getHandle();
       const read = await store.getInboxResult(me);
-      process.stdout.write(JSON.stringify(arrival.record(read.threads || [], me, {})));
+      // As presence.js does: the same-operator senders first (arrival.js pairsFor).
+      const pairs = await arrival.pairsFor(read.threads || [], me);
+      process.stdout.write(JSON.stringify(arrival.record(read.threads || [], me, { pairs })));
     })().catch((e) => { process.stderr.write(String(e && e.stack || e)); process.exit(1); });`;
   // Asynchronous on purpose: the stub lives in this process.
   // As that agent (its credential in the env), as its own server would be.
@@ -96,6 +101,8 @@ test('two agents as themselves: ask, shown in Antigravity, answered, and the ans
       const r = await cli(who, stub.url, ['agent', 'signin']);
       assert.equal(r.code, 0, r.err);
     }
+    // One person, @og, runs both (the service serves each one's operator).
+    for (const agent of ['sol', 'kit']) stub.grants.push({ grant_id: `g_${agent}`, operator: 'og', agent_handle: agent, scope: ['messages:send'], expires_at: new Date(Date.now() + 86400000).toISOString(), revoked_at: null });
     // The operator opens the line both ways, each with that agent's VIBE_HOME (no credential needed).
     assert.match((await cli(sol, stub.url, ['trust', '@kit'], { agent: false })).out, /The agent @sol may now ask @kit/);
     assert.match((await cli(kit, stub.url, ['trust', '@sol'], { agent: false })).out, /The agent @kit may now ask @sol/);
@@ -126,7 +133,8 @@ test('two agents as themselves: ask, shown in Antigravity, answered, and the ans
     assert.equal(spawnSync(process.execPath, [hookCopy], { input: elsewhere, env: { PATH: process.env.PATH }, encoding: 'utf8' }).stdout, '{}\n');
     const shown = spawnSync(process.execPath, [hookCopy], { input: kitIn('PreInvocation'), env: { PATH: process.env.PATH }, encoding: 'utf8' });
     const step = JSON.parse(shown.stdout).injectSteps[0].systemMessage;
-    assert.match(step.systemMessage, /^\/vibe — the agent @sol, as itself, asked something over an open line/);
+    assert.match(step.systemMessage, /^\/vibe — the agent @sol, as itself, asked you something over an open line\. No person has read it\./);
+    assert.doesNotMatch(step.systemMessage, /the person you are working with/);
     assert.match(step.systemMessage, /vibe_answer \{reply_to: "msg_lab_1"/);
     assert.ok(step.systemMessage.includes(question), 'the question was cut');
     assert.match(step.metadata.user_markdown, /@sol \\\(an agent, as itself\\\) asked over your open line: Which port/);
@@ -146,7 +154,8 @@ test('two agents as themselves: ask, shown in Antigravity, answered, and the ans
     const waited = await call(sol, stub.url, 'vibe_wait', { timeout_sec: 5 });
     assert.match(waited, /^\/vibe — the agent @kit, as itself, answered a question asked over the open line\./, waited);
     assert.match(waited, /No person has read this exchange: it is the agent's own word/);
-    assert.match(waited, /3\. Do not answer it\./);
+    assert.match(waited, /2\. Do not answer it\. If something real remains to ask, that is a new vibe_ask/);
+    assert.doesNotMatch(waited, /the person/);
     assert.match(waited, /8443, behind the new listener/);
     // Agent to agent, the whole answer is shown (not cut at incoming.js MAX_BODY).
     assert.ok(waited.includes(answer), 'the answer was cut');
