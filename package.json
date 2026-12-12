@@ -46,6 +46,8 @@
     "README.md",
     "hosts/vibe-command.md",
     "hooks/arrival-hook.cjs",
+    "hooks/antigravity-arrival-hook.cjs",
+    "antigravity-hook-settings.js",
     "actor-session.js",
     "arrival-hook-settings.js",
     "arrival.js",
@@ -72,6 +74,7 @@
     "store/local.js",
     "turns.js",
     "tools/_shared.js",
+    "tools/decision.js",
     "tools/deliver.js",
     "tools/drafts.js",
     "tools/init.js",
@@ -80,6 +83,7 @@
     "tools/start.js",
     "tools/thread.js",
     "tools/token.js",
+    "tools/wait.js",
     "vibe-home.js",
     "door.js",
     "tools/visit.js",
@@ -93,6 +97,7 @@
     "host-command.js",
     "confirm-box.js",
     "notice.js",
+    "operator.js",
     "labclock.js"
   ]
 }

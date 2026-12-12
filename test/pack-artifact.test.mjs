@@ -222,10 +222,11 @@ test('installed MCP process handles host termination gracefully', async () => {
   assert.deepEqual(await exited, { code: 0, signal: null });
 });
 
-test('the installed artifact exposes exactly the surface: six tools, the open line, the visit and sign-in plumbing', async () => {
+test('the installed artifact exposes exactly the surface: six tools for a person, plus the open line, vibe_wait and vibe_decision for an agent, and the visit and sign-in plumbing', async () => {
   const src = readFileSync(path.join(installedDir, 'index.js'), 'utf8');
   const registered = [...src.matchAll(/^\s{2}(vibe_[a-z]+):/gm)].map((m) => m[1]).sort();
-  assert.deepEqual(registered, ['vibe_answer', 'vibe_ask', 'vibe_bump', 'vibe_discard', 'vibe_init', 'vibe_people', 'vibe_prepare', 'vibe_send', 'vibe_start', 'vibe_thread', 'vibe_token', 'vibe_visit']);
+  assert.deepEqual(registered, ['vibe_answer', 'vibe_ask', 'vibe_bump', 'vibe_decision', 'vibe_discard', 'vibe_init', 'vibe_people', 'vibe_prepare', 'vibe_send', 'vibe_start', 'vibe_thread', 'vibe_token', 'vibe_visit', 'vibe_wait']);
+  // A person who has not signed in still sees exactly the six; vibe_wait and vibe_decision are not among them.
   const r = await rpc([INIT, INITED, { jsonrpc: '2.0', id: 2, method: 'tools/list' }]);
   assert.deepEqual((r[2]?.result?.tools || []).map((t) => t.name).sort(),
     ['vibe_init', 'vibe_people', 'vibe_prepare', 'vibe_start', 'vibe_thread', 'vibe_token']);
@@ -238,4 +239,14 @@ test('the installed artifact ships the arrival hook, and it runs with no depende
     env: { ...process.env, VIBE_ARRIVALS_DIR: path.join(workDir, 'no-such-spool') }, encoding: 'utf8',
   });
   assert.deepEqual(JSON.parse(out), { suppressOutput: true });
+});
+
+test('the installed artifact ships the Antigravity arrival hook, and it runs with no dependencies', () => {
+  const hook = path.join(installedDir, 'hooks', 'antigravity-arrival-hook.cjs');
+  assert.ok(existsSync(hook), 'the packed artifact does not ship hooks/antigravity-arrival-hook.cjs');
+  const out = execFileSync('node', [hook], {
+    input: JSON.stringify({ hookEventName: 'PreInvocation', conversationId: 'pack-conv', cwd: workDir, workspacePaths: [workDir] }),
+    env: { ...process.env, VIBE_ARRIVALS_DIR: path.join(workDir, 'no-such-spool', 'arrivals') }, encoding: 'utf8',
+  });
+  assert.deepEqual(JSON.parse(out), {});
 });

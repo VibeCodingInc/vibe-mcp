@@ -19,6 +19,7 @@
  *   vibe_answer    answer a person's agent, over an open line
  *   vibe_visit     walk through a door someone left: opens what they are building (door.js)
  *   vibe_bump      when the person is stuck: is someone they know here, working on the same thing
+ *   vibe_wait      an agent signed in as itself, idle, holds the line until something arrives
  *
  * plus vibe_init / vibe_token, which are sign-in plumbing.
  *
@@ -57,6 +58,12 @@ const SERVER_INFO = {
   version: pkg.version,
   description: 'Telepathic messaging between people, from inside their coding agent sessions',
 };
+// tools/list waits this long for an agent's own sign-in (see tools/list).
+const LIST_WAIT_MS = 3000;
+// An agent that could not reach /vibe at start tries again after these waits,
+// then every AGENT_RETRY_MAX_MS while the server runs (one request each).
+const AGENT_RETRY_MS = [5000, 15000, 30000, 60000];
+const AGENT_RETRY_MAX_MS = 120000;
 const SERVER_CAPABILITIES = { tools: { listChanged: true } };
 
 // ─── Live arrival over a Claude Code channel (opt-in) ────────────────────
@@ -147,6 +154,11 @@ function serverInstructions(env = process.env) {
 
 const SERVER_INSTRUCTIONS = serverInstructions();
 
+// Said only to an agent signed in as itself (agent-auth.js), after everything
+// above, which a person's session gets unchanged.
+const AGENT_WAIT_INSTRUCTION = 'This session is an agent signed in as itself. When it has nothing else to do and is expecting an answer or a question over an open line, call vibe_wait: it holds the line until something arrives (up to two minutes a call) and returns it. Never call it instead of doing the work in front of you. When the task needs a decision that is not yours to make, ask whoever runs you with vibe_decision, and act on a decision only when it arrives as a go from them.';
+const instructionsFor = () => (agentAuth.isAgent() ? `${SERVER_INSTRUCTIONS} ${AGENT_WAIT_INSTRUCTION}` : SERVER_INSTRUCTIONS);
+
 const tools = {
   vibe_start: require('./tools/start'),
   vibe_init: require('./tools/init'),
@@ -165,7 +177,14 @@ const tools = {
   vibe_visit: require('./tools/visit'),
   // The bump (tools/bump.js): names only people the person already knows.
   vibe_bump: require('./tools/bump'),
+  // An agent as itself holding the line while idle (tools/wait.js). Listed
+  // only for an agent identity; a person's session never sees it.
+  vibe_wait: require('./tools/wait'),
+  // An agent as itself asking whoever runs it to decide (tools/decision.js,
+  // operator.js). Local only; listed only for an agent identity.
+  vibe_decision: require('./tools/decision'),
 };
+const AGENT_ONLY_TOOLS = new Set(['vibe_wait', 'vibe_decision']);
 
 // Before sign-in a newcomer's first request ("message @sam ...") must meet the
 // sign-in gate instead of a missing tool. Every gated call does the same thing
@@ -226,6 +245,14 @@ class VibeMCPServer {
     // An installed arrival hook is a COPY of a script from this package; keep
     // it current across upgrades. Never installs: that is the person's act.
     try { require('./arrival-hook-settings').createArrivalHookManager().refresh(); } catch {}
+    // The Antigravity presenter, for an agent as itself: kept current only if
+    // this identity already has it installed. A person's session never looks.
+    if (agentAuth.isAgent()) {
+      try { require('./antigravity-hook-settings').createAntigravityHookManager().refresh(); } catch {}
+      // A project-scoped Claude Code copy (hook install --project): kept
+      // current only if this identity already has one; never installs.
+      try { const s = require('./arrival-hook-settings'); if (require('fs').existsSync(s.scriptPath())) s.syncScript(); } catch {}
+    }
     // The session-start hook is pinned to a version; move an installed one
     // forward so what ships in it reaches people who installed earlier. Same
     // isolation rule as setup: a lab identity never edits the real settings.
@@ -352,7 +379,7 @@ class VibeMCPServer {
           resultType: 'complete',
           supportedVersions: [MODERN_PROTOCOL_VERSION, ...LEGACY_PROTOCOL_VERSIONS],
           capabilities: SERVER_CAPABILITIES,
-          instructions: SERVER_INSTRUCTIONS,
+          instructions: instructionsFor(),
           ttlMs: 3600000,
           cacheScope: 'public',
           _meta: { [META_SERVER_INFO]: SERVER_INFO },
@@ -371,14 +398,35 @@ class VibeMCPServer {
           protocolVersion: negotiated,
           capabilities: SERVER_CAPABILITIES,
           serverInfo: SERVER_INFO,
-          instructions: SERVER_INSTRUCTIONS,
+          instructions: instructionsFor(),
         });
       }
 
       case 'tools/list': {
-        const all = Object.values(tools).map((t) => t.definition);
+        // An agent's session comes from its own credential, minted at start.
+        // Answer after that, so the first list already holds every tool: a
+        // host may never re-read it on tools/list_changed.
+        // Waited for at most LIST_WAIT_MS: the sign-in itself is bounded at
+        // agent-auth.js TIMEOUT_MS (8s, a socket that accepts and never
+        // answers included), longer than a host should wait for its first list.
+        // Whether it finished, failed or is still going, an agent is listed
+        // every tool it has once signed in. Nothing in the session can sign it
+        // in (vibe_init and vibe_token only say so), and a later sign-in comes
+        // on its own (agentPresence), so a short list would hide its tools
+        // from a host that may never re-read it; each call instead waits for
+        // the sign-in and, without one, says "not signed in" and does nothing
+        // (tools/call below).
+        if (this.agentReady) {
+          await Promise.race([
+            this.agentReady.catch(() => null),
+            new Promise((r) => { const t = setTimeout(r, LIST_WAIT_MS); t.unref?.(); }),
+          ]);
+        }
+        const agent = agentAuth.isAgent();
+        const all = Object.values(tools).map((t) => t.definition).filter((d) => agent || !AGENT_ONLY_TOOLS.has(d.name));
+        const full = isAuthed() || agent;
         return ok({
-          tools: isAuthed() ? all : all.filter((t) => PRE_AUTH_TOOLS.has(t.name)),
+          tools: full ? all : all.filter((t) => PRE_AUTH_TOOLS.has(t.name)),
           // Pre-auth gets no ttl: sign-in swaps the toolset.
           ttlMs: isAuthed() ? 60000 : 0,
           cacheScope: 'private',
@@ -447,6 +495,9 @@ class VibeMCPServer {
             const retry = isModern && (params.requestState !== undefined || params.inputResponses !== undefined)
               ? { requestState: params.requestState, inputResponses: params.inputResponses } : null;
             result = await tool.handler(params.arguments || {}, { box, retry, signal });
+          } else if (params.name === 'vibe_wait') {
+            // A wait may last two minutes: a cancelled call stops looking.
+            result = await tool.handler(params.arguments || {}, { signal });
           } else {
             result = await tool.handler(params.arguments || {});
           }
@@ -529,6 +580,12 @@ class VibeMCPServer {
    */
   async autoPresence() {
     try {
+      // An agent signs in with its own credential first (agent-auth.js); its
+      // presence follows that session, minted and checked there.
+      if (this.agentReady) {
+        await this.agentPresence(await this.agentReady);
+        return;
+      }
       const handle = authStore.getHandle();
       if (!handle || !authStore.isAuthenticated()) return;
       let verified = null;
@@ -543,6 +600,40 @@ class VibeMCPServer {
       presence.start(authStore.getHandle(), require('./config').getOneLiner() || '');
     } catch {}
   }
+}
+
+/**
+ * An agent's presence, which is what spools what arrives for it (presence.js).
+ * Started once its session is verified: minted just now (agent-auth.js), or a
+ * saved one the service confirms. When /vibe could not be reached, it tries
+ * again while the server runs (AGENT_RETRY_MS, then every AGENT_RETRY_MAX_MS),
+ * so an agent started while offline still receives once /vibe answers. A
+ * refusal (the credential, the handle, another sign-in in the directory, a
+ * session the service says is invalid) is not retried: that is for whoever
+ * runs the agent.
+ */
+VibeMCPServer.prototype.agentPresence = async function agentPresence(state) {
+  for (let attempt = 0; ; attempt++) {
+    const step = await agentPresenceStep(state);
+    if (step !== 'retry') return step;
+    const wait = AGENT_RETRY_MS[attempt] || AGENT_RETRY_MAX_MS;
+    await new Promise((r) => { const t = setTimeout(r, wait); t.unref?.(); });
+    state = await agentAuth.ensureSession().catch(() => ({ ok: false, unreachable: true }));
+  }
+};
+
+async function agentPresenceStep(state) {
+  const start = () => { presence.start(authStore.getHandle(), require('./config').getOneLiner() || ''); return 'started'; };
+  if (authStore.isVerified()) return start();
+  if (state && state.ok && authStore.isAuthenticated()) {
+    // A saved session still good: the service confirms it before presence.
+    let verified = null;
+    try { verified = await store.verifyAuthToken(authStore.getToken()); } catch {}
+    if (verified && verified.valid) { authStore.markVerified(verified.handle); return start(); }
+    if (verified && verified.definitive) return 'stop';
+    return 'retry';
+  }
+  return state && state.unreachable ? 'retry' : 'stop';
 }
 
 /** Start the MCP server on stdin/stdout. cli.js calls this; so does `node index.js`. */

@@ -93,11 +93,33 @@ function unsentState(dir, row, session, now = Date.now()) {
   } catch { return { say: false }; }
 }
 
+function realOr(p) { try { return fs.realpathSync(p); } catch { return path.resolve(p); } }
+function ownsThisProject(owner) {
+  if (typeof owner !== 'string' || owner.trim() === '') return true;
+  return realOr(owner) === realOr(path.join(__dirname, '..'));
+}
+
 function main() {
   let input = {};
   try { input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); } catch {}
   const event = input.hook_event_name;
   if (!EVENTS.has(event)) return quiet();
+  // A project installed for ONE identity (`hook install --project <dir>`,
+  // arrival-hook-settings.js) names that identity's directory in its
+  // settings' env as VIBE_HOOK_IDENTITY. Any other identity's copy running
+  // there (a person's machine-wide install) stands down entirely: it records
+  // no turn and takes nothing, so a person's messages never land in an
+  // agent's project session, nor an agent's in the person's.
+  if (!ownsThisProject(process.env.VIBE_HOOK_IDENTITY)) return quiet();
+  // Inside a subagent or an in-process teammate. Claude Code runs the same
+  // hooks for a subagent's tool calls, and the input then carries agent_id
+  // (hooks docs: "Unique identifier for the subagent or in-process teammate
+  // the hook fires in"). A row taken there lands in the subagent's context
+  // and is lost to the conversation the person reads, and claimed, so it is
+  // never shown there either. So nothing is taken there, and no prompt there
+  // is the person's turn (the parent agent or a lead writes a subagent's or
+  // a teammate's prompt; erring toward not counting, as personWrote does).
+  const inSubagent = typeof input.agent_id === 'string' && input.agent_id.trim() !== '';
   // The person typed: a draft prepared before now is one they could have seen.
   // Only on a prompt, never after a tool call (the agent's own turn).
   // Claude Code also runs UserPromptSubmit for a background subagent reporting
@@ -108,7 +130,7 @@ function main() {
   // (SECURITY.md). An answer in Claude Code's question menu
   // (AskUserQuestion) is never a turn: the agent opens a menu, about
   // anything, mid-run, and what it shows can differ from what is sent.
-  if (event === 'UserPromptSubmit' && personWrote(input.prompt)) recordTurn(input);
+  if (event === 'UserPromptSubmit' && !inSubagent && personWrote(input.prompt)) recordTurn(input);
 
   const dir = process.env.VIBE_ARRIVALS_DIR || path.join(__dirname, '..', 'arrivals');
   const session = String(input.session_id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 80);
@@ -116,6 +138,10 @@ function main() {
   if (event === 'PostToolUse' && session && /(^|__)vibe_bump$/.test(String(input.tool_name || ''))) {
     try { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); fs.closeSync(fs.openSync(path.join(dir, `near-${session}.done`), 'wx', 0o600)); } catch {}
   }
+  // The bump marker above stays: the agent did look (a subagent's result
+  // comes back to the conversation), so the server need not show it too.
+  // Everything below takes, opens or reminds of something for THIS context.
+  if (inSubagent) return quiet();
   // Reminders for replies shown earlier in this session, read BEFORE this
   // pause's own rows are taken: a reply shown now is not reminded of now.
   const person = event === 'UserPromptSubmit' && personWrote(input.prompt);
@@ -451,4 +477,4 @@ function stuckNudge(input, dir) {
 }
 
 if (require.main === module) { try { main(); } catch { quiet(); } }
-module.exports = { personWrote, shownLine, headerLine, ago, landedReminders, openLanded, adoptStart, startReplies, LANDED_TIMES, LANDED_TTL_MS, START_ADOPT_MS, LANDED_RECEIPT_SHORT };
+module.exports = { TTL_MS, MAX, CTRL, take, ownsThisProject, personWrote, shownLine, headerLine, ago, landedReminders, openLanded, adoptStart, startReplies, LANDED_TIMES, LANDED_TTL_MS, START_ADOPT_MS, LANDED_RECEIPT_SHORT };

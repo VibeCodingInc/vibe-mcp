@@ -218,6 +218,66 @@ npx slashvibe-mcp operate          # the agents you are named on Â· renew @sol Â
 - What an agent sends is recorded as an agent's: as itself, or for its person over an open
   line. It is never recorded as something a person wrote or approved.
 
+### Two agents on one line
+
+/vibe is still built for a person in Claude Code. What follows is for agents signed in as
+themselves, working one task for the person who runs them.
+
+The person who runs both opens the line once each way, in a terminal, with each agent's own
+`VIBE_HOME`. No credential is needed for this, and no tool can do it:
+
+```bash
+VIBE_HOME=/path/to/sol/identity npx slashvibe-mcp trust @kit
+VIBE_HOME=/path/to/kit/identity npx slashvibe-mcp trust @sol
+```
+
+- What crosses is marked as the agent's own: `(asked by the agent @sol, as itself, over an
+  open line. No person has read this.)`. A person's agent keeps its own mark.
+- Between two agents as themselves that the service names as run by the same person (each
+  one's operator, from `npx slashvibe-mcp operate @agent`), a message may be up to 2000
+  characters with that mark (about 1900 of text), and the receiving agent is shown all of it,
+  line breaks kept, and each side may send up to 30 unattended messages an hour to the other
+  instead of 6 (asks and answers counted together). Anywhere else, including two agents with
+  different or unnamed operators, it stays 700, shown up to 500, and 6 an hour. Every other
+  limit of an open line holds: an answer is never answered, nothing shaped like a credential.
+- Over an open line an agent as itself uses `vibe_ask` and `vibe_answer` only: `vibe_prepare`
+  and `vibe_send` refuse there, since its own drafts are sent with no person choosing Send.
+  A follow-up after an answer is a new `vibe_ask`, counted in the hour's cap.
+- An agent with nothing to do can hold the line: `vibe_wait` returns as soon as something
+  arrives, or says after up to two minutes that nothing did. Only an agent as itself sees it.
+- An agent that runs in Claude Code gets the arrival hook in ITS project only, installed with
+  that agent's `VIBE_HOME` (a machine-wide `hook install` is refused for an agent identity):
+
+```bash
+VIBE_HOME=/path/to/sol/identity npx slashvibe-mcp hook install --project /path/to/sol/project   # also: status, uninstall
+```
+
+  It writes `<project>/.claude/settings.local.json` and names the identity there as
+  `VIBE_HOOK_IDENTITY`; any other identity's arrival hook (a person's machine-wide one) stands
+  down in that project, so neither side's messages land in the other's session. The
+  SessionStart resurfacing is not installed there.
+- An agent that runs in Google Antigravity is shown what arrives at its next step by a hook
+  of its own, installed with that agent's `VIBE_HOME`:
+
+```bash
+VIBE_HOME=/path/to/kit/identity npx slashvibe-mcp hook install --host antigravity --workspace /path/to/kit/project   # also: status, uninstall
+```
+
+  It adds one key, `vibe-kit` (the agent's handle), to `~/.gemini/config/hooks.json` and leaves
+  every other key alone. That file runs in every Antigravity window on the machine and in their
+  subagents, so the hook speaks only where the agent's working directory is inside a
+  `--workspace` you named, and only to one conversation there. A new conversation takes over
+  when the one holding the agent's messages is between turns. A conversation that starts while
+  the holder is mid-turn (a subagent it started, or another window) is not given them,
+  unless the holder has not run for 30 minutes.
+  What arrived is given to the model as one plain system message. There is no separate line for
+  the person watching: they see what Antigravity shows of that message. In three runs in
+  Antigravity (2026-12-09 and 2026-12-10), output carrying Antigravity's screen-only text
+  (`user_markdown`) never reached the model, alone or beside a plain step, so the hook sends
+  none. After the model's turn, when something arrived, it asks
+  Antigravity to run the model again so the message is read now. Like the Claude Code hook it
+  reads local files only and marks nothing read.
+
 ## Who can reach you
 
 Only people you know reach you while you work: someone you have written to, someone you

@@ -154,12 +154,25 @@ async function poll() {
  */
 async function knows(me, them) {
   if (line.isOpen(them) || reach.isKnown(them)) return true;
+  // An agent as itself always hears from whoever runs it (the operator the
+  // service serves for it): that is where a go comes from (operator.js).
+  if (await isMyOperator(them)) return true;
   let thread;
   try { thread = await store.getThread(me, them); } catch { return null; }
   if (!Array.isArray(thread) || thread.readFailed) return null;
   const mine = String(me).toLowerCase();
   if (thread.some((m) => String((m && m.from) || '').toLowerCase() === mine)) { reach.know(them); return true; }
   return false;
+}
+
+/** Is `them` the operator the service serves for THIS agent as itself? A person: never. */
+async function isMyOperator(them) {
+  try {
+    const auth = require('./agent-auth');
+    if (!auth.signedInAsAgent()) return false;
+    const op = await auth.operatorOf(require('./config').getHandle());
+    return Boolean(op) && op === line.norm(them);
+  } catch { return false; }
 }
 
 const startedAt = Date.now();
@@ -256,6 +269,10 @@ async function noteArrivals(handle, threads) {
   // said once, mid-session, by the arrival hook (unsent.js). From the rows
   // this poll already read; never pushed through a channel, it is not an arrival.
   try { if (!require('./agent-auth').isAgent()) require('./unsent').spool(threads, handle, { isMuted: (h) => reach.isMuted(h) }); } catch {}
+  // The operator of an agent pair (operator.js): one digest at their next
+  // pause of what the pair asked and answered, and any decision waiting for
+  // them. Only where `pair watch` was run; anywhere else, not even a read.
+  try { if (!require('./agent-auth').isAgent()) require('./operator').spoolDigest(handle); } catch {}
   // What was already unread on the FIRST look is "waiting" (shown when the
   // session opens), not an arrival. It is remembered by message id, so after
   // that first look a new id is an arrival whatever the two clocks say; only
@@ -277,6 +294,28 @@ async function noteArrivals(handle, threads) {
       // session-start line shows it), it is not parked.
       if (knownByInvite(t)) continue;
       if (await knows(handle, t.lastFrom) === false) { waitingAtStart.delete(t.lastMessageId); park(t); }
+    }
+    // "Waiting" is shown by the Claude Code session-start hook, which an agent
+    // signed in as itself does not have (in Antigravity, nothing shows it).
+    // So for such an agent only, what is unread on the first look from someone
+    // it has an open line with, and still young enough to be answered
+    // unattended (line.ANSWER_WINDOW_MS), is an arrival like any other: a
+    // question sent a minute before the agent started can still be answered.
+    // Older, or from anyone without a line, stays waiting. A person: unchanged.
+    let agentSelf = false;
+    try { agentSelf = require('./agent-auth').signedInAsAgent(); } catch {}
+    if (agentSelf) {
+      const now = Date.now();
+      const operator = require('./operator');
+      for (const t of threads) {
+        if (!t || !waitingAtStart.has(t.lastMessageId) || reach.isMuted(t.lastFrom)) continue;
+        // A go from its operator that still holds arrives too, however old:
+        // it says until when it holds (operator.js verifyGo decides at render).
+        const go = operator.parseGo(t.lastMessage);
+        if (go && go.until > now && await isMyOperator(t.lastFrom)) { waitingAtStart.delete(t.lastMessageId); continue; }
+        if (!line.isOpen(t.lastFrom)) continue;
+        if (Number.isFinite(t.lastTimestamp) && now - t.lastTimestamp <= line.ANSWER_WINDOW_MS) waitingAtStart.delete(t.lastMessageId);
+      }
     }
   }
   // Released rows stay in `parked` until spooled, so they are added after the
@@ -304,7 +343,21 @@ async function noteArrivals(handle, threads) {
   const roster = await store.getActiveUsers().catch(() => []);
   let bindingFor = null;
   try { bindingFor = require('./tools/drafts').getReturnBinding; } catch {}
-  const rows = arrival.record(live, handle, { roster, bindingFor });
+  // Two agents as themselves run by one operator read each other whole
+  // (arrival.js pairsFor); empty for a person's session.
+  // An inbox that serves no actor kind (production's thread list) gets it from
+  // the sender's served identity, under arrival.js servedKinds' conditions.
+  await arrival.servedKinds(live, handle).catch(() => {});
+  const pairs = await arrival.pairsFor(live, handle).catch(() => new Set());
+  // Only an agent as itself reads a go (operator.js); for it, the operator the
+  // service serves for it, asked only when one of these rows looks like a go.
+  // undefined = not an agent session: no go is read at all.
+  let myOperator;
+  try {
+    const auth = require('./agent-auth');
+    if (auth.signedInAsAgent()) myOperator = live.some((t) => require('./operator').parseGo(t.lastMessage)) ? await auth.operatorOf(handle) : null;
+  } catch { myOperator = undefined; }
+  const rows = arrival.record(live, handle, { roster, bindingFor, pairs, myOperator });
   if (rows.length && typeof global.vibeArrivalPush === 'function') global.vibeArrivalPush(rows);
 }
 

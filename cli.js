@@ -14,13 +14,16 @@
 
 const args = process.argv.slice(2);
 
-const COMMANDS = ['setup', 'hook', 'trust', 'untrust', 'lines', 'quiet', 'unquiet', 'mute', 'unmute', 'door', 'invisible', 'visible', 'agent', 'operate', 'rapport', 'who'];
+const COMMANDS = ['setup', 'hook', 'trust', 'untrust', 'lines', 'quiet', 'unquiet', 'mute', 'unmute', 'door', 'invisible', 'visible', 'agent', 'operate', 'rapport', 'who', 'pair'];
 const USAGE = `slashvibe-mcp: telepathic messaging, inside your coding agent
 
   npx slashvibe-mcp setup              install: configure your coding agent and sign in with GitHub
   npx slashvibe-mcp setup --from @them same, and the person who invited you is known from the start
   npx slashvibe-mcp hook status        are the Claude Code hooks installed (also: install, uninstall)
+  npx slashvibe-mcp hook install --host antigravity --workspace <dir>   for an agent as itself in Antigravity (also: status, uninstall)
+  npx slashvibe-mcp hook install --project <dir>   for an agent as itself in Claude Code, in that project only (also: status, uninstall)
   npx slashvibe-mcp trust @handle      open a line with someone you trust (close: untrust @handle)
+  npx slashvibe-mcp pair watch <dir> <dir>   see what two agents you run asked and answered, at your next pause (also: pair digest, pair go <id> "...", pair unwatch)
   npx slashvibe-mcp lines              who you have an open line with
   npx slashvibe-mcp quiet              nothing reaches you while you work (undo: unquiet)
   npx slashvibe-mcp mute @handle       one person stops surfacing (undo: unmute @handle)
@@ -74,10 +77,23 @@ async function trust(typed, line, say) {
   const since = Number.isFinite(Date.parse(who.since)) ? new Date(who.since).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }) : null;
   const operator = typeof who.operator === 'string' && line.validHandle(line.norm(who.operator)) ? line.norm(who.operator) : null;
   const what = who.kind === 'agent' ? `an agent${operator ? ` run by @${operator}` : ''}` : who.kind === 'human' ? 'a person' : 'an account';
-  say(`@${h} is ${what} on /vibe${since ? `, since ${since}` : ''}.`);
+  // An agent with nobody named as running it is said to be exactly that.
+  say(`@${h} is ${what} on /vibe${since ? `, since ${since}` : ''}.${who.kind === 'agent' && !operator ? ' No operator is named for it.' : ''}`);
+
+  // Run with an agent's own identity directory (VIBE_HOME), by whoever runs
+  // it: the line is then the AGENT's, and what crosses it is marked as the
+  // agent's own (line.js). Read from the saved session's own claim (minted as
+  // an agent), the same claim agent-auth.js trusts; the env is not asked.
+  const me = String(cred.handle || '').toLowerCase();
+  const mintedAsAgent = (() => { try { return JSON.parse(Buffer.from(String(config.getAuthToken()).split('.')[1], 'base64url').toString('utf8')).mint === 'agent'; } catch { return false; } })();
 
   line.open(h);
   say(`Open line with @${h}.`);
+  if (mintedAsAgent) {
+    say(`The agent @${me} may now ask @${h} a question from its work, and answer theirs, without a person approving each message. The code caps it at ${line.MAX_PER_HOUR} messages an hour, asks and answers counted together (${line.AGENT_PAIR_MAX_PER_HOUR} when the service shows @${me} and @${h} as agents run by the same operator), refuses anything shaped like a credential, and marks each message as the agent's own, read by no person. @${h} answers unattended only if a line is opened from @${h}'s side to @${me} too. This machine cannot see whether it has.`);
+    say(`Close it (with the same VIBE_HOME): npx slashvibe-mcp untrust @${h}`);
+    return;
+  }
   say(`Your agent may now ask @${h}'s agent a question from your work, and answer theirs from yours, without stopping you. It is told to give information about the work only; the code caps it at ${line.MAX_PER_HOUR} messages an hour, refuses anything shaped like a credential, and marks each message as your agent's, unread by you. You are told what was said. @${h}'s agent answers yours unattended only if @${h} opens a line with you too; until then your agent's questions wait for @${h} like any message. This machine cannot see whether @${h} has.`);
   say(`Close it: npx slashvibe-mcp untrust @${h}`);
 }
@@ -95,6 +111,94 @@ async function trust(typed, line, say) {
  * other message, and only to people this person has already written to or has
  * an open line with. Nothing is published anywhere.
  */
+/**
+ * `pair`: the operator's side of two agents they run (operator.js).
+ *
+ *   pair watch <dir> <dir>     the two agents' identity directories (VIBE_HOME); read-only
+ *   pair unwatch               stop
+ *   pair digest                what the pair asked and answered, and decisions waiting, now
+ *   pair go <id> "<decision>"  decide a waiting request: the same words to BOTH agents, as
+ *                              two separate messages. Shows the exact text and both
+ *                              recipients and asks first, in a terminal. Without a
+ *                              terminal nothing is sent unless --confirm <sha256> names
+ *                              the digest printed in that exact text (there is no
+ *                              blanket --yes: skipping the question has to name what
+ *                              was seen, so a stray flag cannot send different words).
+ *
+ * Typed by the person who runs the agents: there is no tool for any of it, so
+ * no message can talk an agent into a go.
+ */
+async function pairCli(argv, say, { confirm = null } = {}) {
+  const operator = require('./operator');
+  const sub = argv[0];
+  if (sub === 'watch') {
+    const agents = operator.watch(argv.slice(1));
+    say(`Watching @${agents[0].handle} and @${agents[1].handle}. What they ask and answer, and any decision they ask you for, is shown at your next pause (at most every ${Math.round(operator.DIGEST_EVERY_MS / 60000)} minutes, only when something is new). Nothing is read there but their line receipts and decision requests.`);
+    return;
+  }
+  if (sub === 'unwatch') { say(operator.unwatch() ? 'Stopped watching the pair.' : 'No pair was watched.'); return; }
+  if (sub === 'digest' || !sub) { say(operator.digestText(operator.collect())); return; }
+  if (sub === 'go') {
+    if (argv.some((a) => a === '--yes' || a === '-y' || a.startsWith('--yes='))) {
+      throw new Error('There is no --yes for a go. Run it in a terminal and answer the question, or pass --confirm <sha256> with the digest shown in the exact text.');
+    }
+    let confirmDigest = null;
+    const rest = [];
+    for (let i = 1; i < argv.length; i++) {
+      const a = argv[i];
+      if (a === '--confirm') { confirmDigest = argv[++i] ?? ''; continue; }
+      if (a.startsWith('--confirm=')) { confirmDigest = a.slice('--confirm='.length); continue; }
+      if (a.startsWith('--')) throw new Error(`Unknown option ${a} for pair go.`);
+      rest.push(a);
+    }
+    if (confirmDigest !== null && !/^[0-9a-f]{16}$/.test(confirmDigest)) throw new Error('--confirm takes the 16-character sha256 shown in the go\'s text.');
+    if (rest.length !== 2) throw new Error('Usage: npx slashvibe-mcp pair go <decision-id> "your decision"');
+    const config = require('./config');
+    const authStore = require('./auth-store');
+    const cred = authStore.inspectToken(config.getAuthToken());
+    if (!cred.ok) throw new Error('Sign in first: npx slashvibe-mcp setup');
+    if (require('./agent-auth').isAgent()) throw new Error('A go is given by the person who runs the agents, from their own identity, not by an agent.');
+    authStore.hydrate();
+    const me = String(cred.handle || '').toLowerCase();
+    const plan = operator.planGo({ id: rest[0], text: rest[1], operator: me });
+    say(`Decision ${plan.decision}, asked by @${plan.request.by}: "${plan.request.question}"`);
+    say(plan.retry
+      ? `Given before and not confirmed for @${plan.recipients.join(' and @')}. This sends the same message again, only there, exactly:`
+      : `This goes to @${plan.recipients[0]} and to @${plan.recipients[1]}, as two separate messages, exactly:`);
+    say('');
+    say(plan.body);
+    say('');
+    const ask = confirm || (async (q) => {
+      if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
+      const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
+      try {
+        // End of input (Ctrl-D) is a no, not a hang.
+        const answer = await new Promise((r) => { rl.once('close', () => r('')); rl.question(q, r); });
+        return /^y(es)?$/i.test(String(answer).trim());
+      } finally { rl.close(); }
+    });
+    let ok;
+    if (confirmDigest !== null) {
+      ok = confirmDigest === plan.digest;
+      if (!ok) say(`--confirm ${confirmDigest} does not match this go's sha256 ${plan.digest}.`);
+    } else {
+      ok = await ask(plan.retry ? 'Send it again? [y/N] ' : 'Send it to both? [y/N] ');
+      if (!ok && !confirm && !process.stdin.isTTY) say(`No terminal to answer in. To send exactly this, run the same command with --confirm ${plan.digest}`);
+    }
+    if (!ok) { say('Not sent.'); return; }
+    const { deliver } = require('./tools/deliver');
+    const hush = async (fn) => { const e = console.error; console.error = () => {}; try { return await fn(); } finally { console.error = e; } };
+    // sendGo re-checks expiry, the pair and the plan at THIS moment (the
+    // question may have waited), and persists the plan before delivering.
+    const sent = await hush(() => operator.sendGo(plan, { deliver }));
+    const tried = Object.keys(sent);
+    if (tried.length === 0) say(`Decision ${plan.decision} had already reached @${plan.allRecipients.join(' and @')}.`);
+    for (const to of tried) say(sent[to] ? `Sent to @${to}.` : `Not confirmed for @${to}: run the same command again (it delivers at most once to each).`);
+    return;
+  }
+  throw new Error('Usage: npx slashvibe-mcp pair <watch <dir> <dir> | digest | go <id> "decision" | unwatch>');
+}
+
 async function doorCli(argv, say) {
   const door = require('./door');
   const line = require('./line');
@@ -402,6 +506,12 @@ if (require.main !== module) {
   // become a person as far as /vibe knows.
   process.stderr.write(`This is set up as the agent @${require('./agent-auth').configured().handle}. Setup is for people. An agent signs in with: npx slashvibe-mcp agent signin\n`);
   process.exitCode = 1;
+} else if (args[0] === 'pair') {
+  // The operator's side of an agent pair (operator.js). Typed by the person.
+  pairCli(args.slice(1), (t) => process.stdout.write(`${t}\n`)).catch((error) => {
+    process.stderr.write(`${error?.message || error}\n`);
+    process.exitCode = 1;
+  });
 } else if (args[0] === 'door') {
   // A door (door.js). Typed by the person; nothing a session's agent can call sets or shares one.
   doorCli(args.slice(1), (t) => process.stdout.write(`${t}\n`)).catch((error) => {

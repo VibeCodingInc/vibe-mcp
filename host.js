@@ -32,6 +32,8 @@ const KNOWN_HOSTS = [
   [/\bwindsurf\b/, 'windsurf'],
   [/\bcline\b/, 'cline'],
   [/\bzed\b/, 'zed'],
+  // Google Antigravity names itself "antigravity-client" (its MCP clientInfo).
+  [/\bantigravity\b/, 'antigravity'],
   [/\bgemini\b/, 'gemini-cli'],
 ];
 

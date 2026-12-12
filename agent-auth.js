@@ -186,8 +186,11 @@ function ensureSession({ force = false, env = process.env, fetchImpl = fetch } =
       body = await response.json().catch(() => null);
     } catch {
       // Offline with a session that still works is fine; say so rather than fail.
-      if (now.why === 'expiring') return { ok: true, handle: me.handle, expiresAt: now.expiresAt, minted: false, message: 'Could not reach /vibe to renew; the current session is still good.' };
-      return { ok: false, handle: me.handle, message: 'Could not reach /vibe to sign this agent in. It will try again on the next start.' };
+      // `unreachable`: no answer at all (refused, no name, or nothing back
+      // within TIMEOUT_MS). The server tries again later (index.js); a refusal
+      // from the service is not retried.
+      if (now.why === 'expiring') return { ok: true, handle: me.handle, expiresAt: now.expiresAt, minted: false, unreachable: true, message: 'Could not reach /vibe to renew; the current session is still good.' };
+      return { ok: false, handle: me.handle, unreachable: true, message: 'Could not reach /vibe to sign this agent in. It tries again while it runs.' };
     } finally {
       clearTimeout(timer);
     }
@@ -206,7 +209,12 @@ function ensureSession({ force = false, env = process.env, fetchImpl = fetch } =
     try { await require('./actor-session').clearActorSession(); } catch {}
     config.saveAuthToken(token);
     config.setSessionIdentity(me.handle, config.getOneLiner() || '');
-    authStore.setToken(token);
+    // Verified: the service minted it just now for THIS handle, as an agent,
+    // over its own endpoint, and it was checked above. Without this the
+    // session counted as unverified until something asked the service again,
+    // and nothing did: the poll (presence.js noteArrivals) never spooled an
+    // arrival for a fresh or renewed agent session.
+    authStore.setToken(token, { verified: true });
     authStore.setHandle(me.handle);
     const saved = config.load();
     saved.handle = me.handle;
@@ -236,8 +244,53 @@ async function publicIdentity(handle, { fetchImpl = fetch } = {}) {
   } catch { return null; } finally { clearTimeout(timer); }
 }
 
+/**
+ * Do these two handles name the SAME operator, both as agents? The longer
+ * agent-pair message and its whole-body rendering (line.js AGENT_PAIR_MAX_CHARS)
+ * are for two agents one person runs on one task; a stranger's agent, or an
+ * agent whose operator is not served, gets the ordinary limit and cut.
+ *
+ * Each handle's served public identity is read once per process: an answer is
+ * kept, a failure is not (it is asked again next time). Unknown or failing
+ * reads as false.
+ */
+const _identities = new Map();
+async function identityCached(handle, opts) {
+  const h = norm(handle);
+  if (!HANDLE.test(h)) return null;
+  if (_identities.has(h)) return _identities.get(h);
+  const who = await publicIdentity(h, opts);
+  if (who && !who.missing) _identities.set(h, who);
+  return who && !who.missing ? who : null;
+}
+async function sameOperator(a, b, opts) {
+  try {
+    const [x, y] = await Promise.all([identityCached(a, opts), identityCached(b, opts)]);
+    return Boolean(x && y && x.kind === 'agent' && y.kind === 'agent' && x.operator && x.operator === y.operator);
+  } catch { return false; }
+}
+
+/**
+ * The operator the service serves for this handle when it is an agent, or
+ * null (a person, none named, or unreadable). The same cached read.
+ */
+async function operatorOf(handle, opts) {
+  try { const who = await identityCached(handle, opts); return who && who.kind === 'agent' && who.operator ? who.operator : null; } catch { return null; }
+}
+
+/**
+ * What the service serves as this handle's kind ('agent', 'human', 'other'),
+ * or null when it cannot be read. The same cached read sameOperator makes.
+ */
+async function servedKind(handle, opts) {
+  try { const who = await identityCached(handle, opts); return who ? who.kind : null; } catch { return null; }
+}
+
 module.exports = {
+  sameOperator,
+  operatorOf,
+  servedKind,
   signedInAsAgent,
   configured, isAgent, ensureSession, sessionState, publicIdentity, scrub, credentialForOperator, norm, HANDLE,
-  _resetForTest: () => { _secret = null; _secretProblem = null; _captured = false; _inFlight = null; },
+  _resetForTest: () => { _secret = null; _secretProblem = null; _captured = false; _inFlight = null; _identities.clear(); },
 };
