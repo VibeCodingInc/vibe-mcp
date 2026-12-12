@@ -659,6 +659,10 @@ async function getInboxInner(handle) {
         // Actor metadata of the newest message, as served (#272: server-owned).
         // Drafting tools use it so an agent is never suggested as a person.
         lastActorKind: t.last_message?.actor?.kind || null,
+        // What the newest message replies to, when the service serves it on
+        // the thread list (not verified on production as of 2026-12-12; absent
+        // reads as null). Lets an arrived answer be paired with ITS question.
+        lastReplyTo: (t.last_message?.reply_to && (t.last_message.reply_to.id || (typeof t.last_message.reply_to === 'string' ? t.last_message.reply_to : null))) || null,
         muted: t.preferences?.muted || false,
         // Served for the caller only: this person redeemed an invitation the
         // caller gave out. Absent on older platforms, which reads as false.
@@ -709,6 +713,10 @@ async function getInboxV1(handle) {
         // Actor metadata of the newest message, as served (#272: server-owned).
         // Drafting tools use it so an agent is never suggested as a person.
         lastActorKind: t.last_message?.actor?.kind || null,
+        // What the newest message replies to, when the service serves it on
+        // the thread list (not verified on production as of 2026-12-12; absent
+        // reads as null). Lets an arrived answer be paired with ITS question.
+        lastReplyTo: (t.last_message?.reply_to && (t.last_message.reply_to.id || (typeof t.last_message.reply_to === 'string' ? t.last_message.reply_to : null))) || null,
         invitedByYou: t.invited_by_you === true,
         lastTimestamp: t.last_message?.created_at ? new Date(t.last_message.created_at).getTime() : null
       }));

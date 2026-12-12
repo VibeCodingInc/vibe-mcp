@@ -507,9 +507,10 @@ function tooManyBlankLines(text) {
  * An agent signed in as itself, writing to someone it has an open line with.
  * Its own drafts go out with no person choosing Send (turnCheck:
  * agent_identity), so over a line they would skip every limit the line sets
- * (6 an hour, the length, the credential check, the answer window, an answer
- * never answered). It uses vibe_ask and vibe_answer there instead. With no
- * open line, and in a person's session, nothing changes.
+ * (the hourly count, the length, the credential check, the answer window, an
+ * answer never answered). It uses vibe_ask and vibe_answer there instead.
+ * With no open line see agentDirectRefusal; in a person's session nothing
+ * changes.
  */
 function lineRefusal(to) {
   if (!to || !isAgentIdentity()) return null;
@@ -517,7 +518,35 @@ function lineRefusal(to) {
   try { open = require('../line').isOpen(to); } catch { open = false; }
   if (!open) return null;
   const h = String(to).replace(/^@+/, '').toLowerCase();
-  return `Not prepared: you have an open line with @${h}. Over it, ask with vibe_ask and answer with vibe_answer, which keep the line's limits. Nothing was sent.`;
+  return { reason: 'open_line', display: `Not prepared: you have an open line with @${h}. Over it, ask with vibe_ask and answer with vibe_answer, which keep the line's limits. Nothing was sent.` };
+}
+
+/**
+ * An agent signed in as itself, with NO open line, sending in its own name
+ * through vibe_prepare + vibe_send (0.9.30 behaviour, kept). Nobody reviews
+ * these either, so until #115 review question 1 is decided they keep the
+ * open line's safety limits instead of none (2026-12-12): no credential
+ * shapes, no words from a private note, at most line.MAX_CHARS, and at most
+ * line.MAX_PER_HOUR a recipient an hour (counted in line-receipts, kind
+ * 'agent-direct', with every unattended message to that handle). Checked at
+ * Send, where it matters: nothing leaves before it. Whether such an agent may
+ * send here at all is the open question; this only closes "with none of the
+ * line's limits".
+ */
+function agentDirectRefusal(to, text) {
+  if (!to || !isAgentIdentity()) return null;
+  const line = require('../line');
+  try { if (line.isOpen(to)) return null; } catch { return null; }
+  const h = String(to).replace(/^@+/, '').toLowerCase();
+  const body = String(text || '');
+  const no = (why) => ({ reason: 'agent_direct_limit', display: `Not sent. ${why} Nobody reviews what you send as yourself, so the open line's limits hold here too.` });
+  if (body.length > line.MAX_CHARS) return no(`A message you send as yourself is at most ${line.MAX_CHARS} characters; this is ${body.length}. Shorten it.`);
+  if (line.looksSecret(body)) return no('It contains something shaped like a credential. Say it without that.');
+  let noted = null;
+  try { noted = require('../who').foundIn(body); } catch { noted = null; }
+  if (noted) return no(`It contains words from a private note about @${noted.handle}. Leave the note out.`);
+  if (line.sentThisHour(h) >= line.MAX_PER_HOUR) return no(`${line.MAX_PER_HOUR} messages you sent as yourself already went to @${h} this hour. More can go after the hour; until then this is left for whoever runs you.`);
+  return null;
 }
 
 async function draftHandler(args, ctx = {}) {
@@ -525,7 +554,7 @@ async function draftHandler(args, ctx = {}) {
   if (initCheck) return initCheck;
   const me = config.getHandle();
   const overLine = lineRefusal(args && typeof args.handle === 'string' ? args.handle.trim() : null);
-  if (overLine) return { display: overLine, data: { sent: false, definite: true, reason: 'open_line' } };
+  if (overLine) return { display: overLine.display, data: { sent: false, definite: true, reason: overLine.reason } };
   // CRLF is one line break written two ways: stored as LF, so what is checked,
   // previewed and sent is the same text. A lone CR stays a hidden character.
   const rawMessage = typeof (args && args.message) === 'string' ? args.message.replace(/\r\n/g, '\n') : '';
@@ -1351,7 +1380,9 @@ async function send(args, { byPerson, ctx = {} }) {
     if (no) return { display: no };
     // A draft made before the line was opened goes the line's way too.
     const overLine = byPerson ? null : lineRefusal(d.to);
-    if (overLine) return { display: overLine.replace('Not prepared', 'Not sent'), data: { sent: false, definite: true, reason: 'open_line' } };
+    if (overLine) return { display: overLine.display.replace('Not prepared', 'Not sent'), data: { sent: false, definite: true, reason: overLine.reason } };
+    const direct = byPerson ? null : agentDirectRefusal(d.to, compose(d).trim());
+    if (direct) return { display: direct.display, data: { sent: false, definite: true, reason: direct.reason } };
     // A box was opened for this draft and not accepted: a request that offers
     // no box does not get around it. It needs showing again (and a turn).
     if (!byPerson && !isAgentIdentity() && boxBlocked(d)) return { display: BOX_NOT_ACCEPTED_FOR(d), data: { sent: false, definite: true, reason: 'box_not_accepted' } };
@@ -1403,6 +1434,10 @@ async function deliverClaimed(s, me, turn) {
     if (sent) { cur.sentAt = sentAt; cur.messageId = outcome.message_id || null; }
   });
   if (sent && outcome.message_id) sentByThisProcess.set(String(outcome.message_id), sentAt);
+  // An agent as itself, no line: counted toward agentDirectRefusal's hourly limit.
+  if (sent && turn && turn.check === 'agent_identity') {
+    try { const line = require('../line'); if (!line.isOpen(s.to)) line.record({ kind: 'agent-direct', with: line.norm(s.to), id: outcome.message_id || null }); } catch {}
+  }
   if (sent) {
     // The receipt is the fact; the binding is a convenience. A failure to
     // save it must never turn a confirmed delivery into an error (codex P2).

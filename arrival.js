@@ -465,6 +465,24 @@ function pickArrivals(threads, me, { since = 0 } = {}) {
 }
 
 /**
+ * The question an arrived answer answers (#115 review question 3). Before, it
+ * was simply the LAST question asked of that person, so two questions in
+ * flight could have an answer shown beside the wrong one. Now:
+ *   - the thread row says what it replies to (lastReplyTo): that question, or
+ *     none if it is not one this side asked;
+ *   - the row does not say: a question is shown beside it only when exactly
+ *     one is still inside the answer window; with two or more, none is, rather
+ *     than a guess.
+ */
+function askedFor(t, env = process.env, now = Date.now()) {
+  const asks = line.receipts({ env }).filter((r) => r.kind === 'asked' && r.with === line.norm(t.lastFrom));
+  const rid = typeof t.lastReplyTo === 'string' && t.lastReplyTo ? t.lastReplyTo : null;
+  if (rid) return asks.find((r) => r.id === rid) || null;
+  const open = asks.filter((r) => Number.isFinite(r.at) && now - r.at <= line.ANSWER_WINDOW_MS);
+  return open.length === 1 ? open[0] : null;
+}
+
+/**
  * Record arrivals for the presenters. Returns the items newly spooled (with
  * their rendered text), so the caller can also push them through a channel.
  *
@@ -508,7 +526,7 @@ function record(threads, me, { since = 0, roster = [], bindingFor = null, pairs 
     if (!item.line) item.note = whoNotes.of(t.lastFrom, env);
     if (item.line && line.isAgentAnswer(item.text)) {
       // What this side asked, so the answer is read beside its question.
-      item.asked = line.receipts({ env }).filter((r) => r.kind === 'asked' && r.with === line.norm(t.lastFrom)).pop() || null;
+      item.asked = askedFor(t, env);
     }
     const rendered = render({ ...item, sentAt: t.lastTimestamp, pair: Boolean(pairs && pairs.has(line.norm(t.lastFrom))) });
     // `text` rides along so vibe_answer can check what it is answering.
@@ -671,6 +689,7 @@ async function wroteLastPeople(threads, me, { kindOf = null, limit = 3, ...opts 
 }
 
 module.exports = {
+  askedFor,
   wroteLastPeople,
   spoolDir, safeId, claim, isClaimed, isSpooled, told,
   render, pickArrivals, record, pairsFor, servedKinds, prune, wroteLast, countReply, countWaiting, headerLine, ago, landedHook, repliesToOwn,

@@ -135,8 +135,20 @@ const SECRET_SHAPES = [
   /\b[a-fA-F0-9]{32,}\b/,                                    // long hex
   /\b(api[_-]?key|secret|password|passwd|token)\b\s*[:=]\s*\S{6,}/i,
 ];
+// #115 review question 2: the long-hex rule refused 40-character commit ids,
+// which two agents on one task quote to each other constantly. A 40-hex run is
+// also what an old-style GitHub OAuth token looks like, so it is let through
+// ONLY where it reads as a commit: right after a commit word (commit, sha,
+// rev, revision, HEAD, cherry-pick, revert, merge, merged, fixed in, landed
+// in) or inside a /commit/ or /tree/ URL. Lowercase only (git prints lowercase).
+// 32 or 64 hex and anything longer stay refused: those are digests and keys.
+const COMMIT_ID = /(?:\b(?:commit|commits|sha|sha1|rev|revision|head|cherry-pick|revert|merge|merged|fixed in|landed in)\b[\s:#=`'"(]{1,3}|\/(?:commit|commits|tree)\/)([0-9a-f]{40})(?![0-9a-zA-Z])/gi;
+function withoutCommitIds(text) {
+  return String(text || '').replace(COMMIT_ID, (whole, sha) => (sha === sha.toLowerCase() ? whole.slice(0, whole.length - sha.length) + 'COMMIT' : whole));
+}
 function looksSecret(text) {
-  return SECRET_SHAPES.some((re) => re.test(String(text || '')));
+  const t = withoutCommitIds(text);
+  return SECRET_SHAPES.some((re) => re.test(t));
 }
 
 // The mark that makes authorship honest on the wire, and that stops two agents
