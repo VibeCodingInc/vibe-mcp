@@ -145,7 +145,13 @@ test('acceptance, simulated: five linked round trips across two agents, a decisi
     const noYes = await cli(og, stub.url, ['pair', 'go', id, 'Wait for the load test; draft the rollout, do not run it.']);
     assert.match(noYes.out, /Not sent\./, 'no terminal to say yes: nothing goes');
     assert.equal(stub.effects.filter((e) => e.effect === 'SEND').length, sendsBefore);
-    const go = await cli(og, stub.url, ['pair', 'go', id, 'Wait for the load test; draft the rollout, do not run it.', '--yes']);
+    assert.equal((await cli(og, stub.url, ['pair', 'go', id, 'Wait for the load test; draft the rollout, do not run it.', '--yes'])).code, 1, 'no blanket --yes');
+    const shown = (noYes.out.match(/sha256 ([0-9a-f]{16})/) || [])[1];
+    assert.ok(shown, 'the preview names the digest to confirm');
+    const wrong = await cli(og, stub.url, ['pair', 'go', id, 'Wait for the load test; draft the rollout, do not run it.', '--confirm', '0000000000000000']);
+    assert.match(wrong.out, /does not match[\s\S]*Not sent\./, 'a confirmation must name the words seen');
+    assert.equal(stub.effects.filter((e) => e.effect === 'SEND').length, sendsBefore);
+    const go = await cli(og, stub.url, ['pair', 'go', id, 'Wait for the load test; draft the rollout, do not run it.', '--confirm', shown]);
     assert.equal(go.code, 0, go.err);
     assert.match(go.out, /Sent to @sol\.\nSent to @kit\./);
     const goSends = stub.effects.filter((e) => e.effect === 'SEND').slice(sendsBefore);
@@ -153,7 +159,7 @@ test('acceptance, simulated: five linked round trips across two agents, a decisi
     assert.equal(goSends[0].body, goSends[1].body, 'the same words to both');
     assert.notEqual(goSends[0].idempotency_key, goSends[1].idempotency_key);
     assert.match(goSends[0].body, new RegExp(`\\(go from @og for decision ${id}, asked by @sol\\. Sent separately to @kit and @sol`));
-    assert.equal((await cli(og, stub.url, ['pair', 'go', id, 'Wait for the load test; draft the rollout, do not run it.', '--yes'])).code, 1, 'a go reaches each agent once');
+    assert.equal((await cli(og, stub.url, ['pair', 'go', id, 'Wait for the load test; draft the rollout, do not run it.', '--confirm', shown])).code, 1, 'a go reaches each agent once');
 
     // ── both agents read the same go, each in its own thread ─────────────
     for (const who of [sol, kit]) {

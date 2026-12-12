@@ -119,7 +119,11 @@ async function trust(typed, line, say) {
  *   pair digest                what the pair asked and answered, and decisions waiting, now
  *   pair go <id> "<decision>"  decide a waiting request: the same words to BOTH agents, as
  *                              two separate messages. Shows the exact text and both
- *                              recipients and asks first (--yes skips the question).
+ *                              recipients and asks first, in a terminal. Without a
+ *                              terminal nothing is sent unless --confirm <sha256> names
+ *                              the digest printed in that exact text (there is no
+ *                              blanket --yes: skipping the question has to name what
+ *                              was seen, so a stray flag cannot send different words).
  *
  * Typed by the person who runs the agents: there is no tool for any of it, so
  * no message can talk an agent into a go.
@@ -135,8 +139,19 @@ async function pairCli(argv, say, { confirm = null } = {}) {
   if (sub === 'unwatch') { say(operator.unwatch() ? 'Stopped watching the pair.' : 'No pair was watched.'); return; }
   if (sub === 'digest' || !sub) { say(operator.digestText(operator.collect())); return; }
   if (sub === 'go') {
-    const yes = argv.includes('--yes');
-    const rest = argv.slice(1).filter((a) => a !== '--yes');
+    if (argv.some((a) => a === '--yes' || a === '-y' || a.startsWith('--yes='))) {
+      throw new Error('There is no --yes for a go. Run it in a terminal and answer the question, or pass --confirm <sha256> with the digest shown in the exact text.');
+    }
+    let confirmDigest = null;
+    const rest = [];
+    for (let i = 1; i < argv.length; i++) {
+      const a = argv[i];
+      if (a === '--confirm') { confirmDigest = argv[++i] ?? ''; continue; }
+      if (a.startsWith('--confirm=')) { confirmDigest = a.slice('--confirm='.length); continue; }
+      if (a.startsWith('--')) throw new Error(`Unknown option ${a} for pair go.`);
+      rest.push(a);
+    }
+    if (confirmDigest !== null && !/^[0-9a-f]{16}$/.test(confirmDigest)) throw new Error('--confirm takes the 16-character sha256 shown in the go\'s text.');
     if (rest.length !== 2) throw new Error('Usage: npx slashvibe-mcp pair go <decision-id> "your decision"');
     const config = require('./config');
     const authStore = require('./auth-store');
@@ -154,15 +169,31 @@ async function pairCli(argv, say, { confirm = null } = {}) {
     say(plan.body);
     say('');
     const ask = confirm || (async (q) => {
-      if (!process.stdin.isTTY) return false;
+      if (!process.stdin.isTTY || !process.stdout.isTTY) return false;
       const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
-      try { return /^y(es)?$/i.test((await new Promise((r) => rl.question(q, r))).trim()); } finally { rl.close(); }
+      try {
+        // End of input (Ctrl-D) is a no, not a hang.
+        const answer = await new Promise((r) => { rl.once('close', () => r('')); rl.question(q, r); });
+        return /^y(es)?$/i.test(String(answer).trim());
+      } finally { rl.close(); }
     });
-    if (!yes && !(await ask(plan.retry ? 'Send it again? [y/N] ' : 'Send it to both? [y/N] '))) { say('Not sent.'); return; }
+    let ok;
+    if (confirmDigest !== null) {
+      ok = confirmDigest === plan.digest;
+      if (!ok) say(`--confirm ${confirmDigest} does not match this go's sha256 ${plan.digest}.`);
+    } else {
+      ok = await ask(plan.retry ? 'Send it again? [y/N] ' : 'Send it to both? [y/N] ');
+      if (!ok && !confirm && !process.stdin.isTTY) say(`No terminal to answer in. To send exactly this, run the same command with --confirm ${plan.digest}`);
+    }
+    if (!ok) { say('Not sent.'); return; }
     const { deliver } = require('./tools/deliver');
     const hush = async (fn) => { const e = console.error; console.error = () => {}; try { return await fn(); } finally { console.error = e; } };
+    // sendGo re-checks expiry, the pair and the plan at THIS moment (the
+    // question may have waited), and persists the plan before delivering.
     const sent = await hush(() => operator.sendGo(plan, { deliver }));
-    for (const to of plan.recipients) say(sent[to] ? `Sent to @${to}.` : `Not confirmed for @${to}: run the same command again (it delivers at most once to each).`);
+    const tried = Object.keys(sent);
+    if (tried.length === 0) say(`Decision ${plan.decision} had already reached @${plan.allRecipients.join(' and @')}.`);
+    for (const to of tried) say(sent[to] ? `Sent to @${to}.` : `Not confirmed for @${to}: run the same command again (it delivers at most once to each).`);
     return;
   }
   throw new Error('Usage: npx slashvibe-mcp pair <watch <dir> <dir> | digest | go <id> "decision" | unwatch>');

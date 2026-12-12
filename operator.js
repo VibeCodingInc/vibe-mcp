@@ -62,6 +62,8 @@ const decisionsFile = (env) => path.join(vibeHome(env), 'decisions.jsonl');
 const watchFile = (env) => path.join(vibeHome(env), 'pair-watch.json');
 const digestStateFile = (env) => path.join(vibeHome(env), 'pair-digest-state.json');
 const givenFile = (env) => path.join(vibeHome(env), 'decisions-given.jsonl');
+const plansDir = (env) => path.join(vibeHome(env), 'decisions-given');
+const planFile = (env, id) => path.join(plansDir(env), `${id}.json`);
 const ID = /^d-[0-9a-f]{8}$/;
 
 function readJsonl(file) {
@@ -274,10 +276,18 @@ function spoolDigest(me, env = process.env, now = Date.now()) {
   return row;
 }
 
+/** The watched pair as a sorted list of handles, for comparing with a plan. */
+const pairKey = (handles) => [...handles].map(norm).sort().join(',');
+
 /**
  * Everything `pair go` needs before it sends, or a refusal. Pure on local
  * files: the request must be open in one watched agent's directory, the words
  * bounded and credential-free, and this request not already decided from here.
+ *
+ * A go given before from here (its plan is on disk, written BEFORE the first
+ * delivery) can only be re-sent exactly as it was: the same body, to the same
+ * pair, from the same operator, before it expires, and only to whoever it was
+ * not confirmed for.
  */
 function planGo({ id, text, operator }, env = process.env, now = Date.now()) {
   if (!ID.test(String(id || ''))) throw new Error(`"${id}" is not a decision id (d- and 8 hex).`);
@@ -287,17 +297,10 @@ function planGo({ id, text, operator }, env = process.env, now = Date.now()) {
   if (line.looksSecret(words)) throw new Error('It contains something shaped like a credential. Say it without that.');
   const agents = watched(env);
   if (agents.length !== 2) throw new Error('No agent pair is watched here. npx slashvibe-mcp pair watch <dir> <dir>');
-  // Given before from here: a retry sends the SAME body, only to whoever it
-  // was not confirmed for. Fully delivered: nothing more to send.
+  const op = norm(operator);
+  if (!line.validHandle(op)) throw new Error('No signed-in operator to give the go from.');
   const prior = given(env).get(id);
-  if (prior) {
-    const unsent = prior.to.filter((h) => !prior.sent[h]);
-    if (unsent.length === 0) throw new Error(`Decision ${id} was already decided from here, and reached both.`);
-    const was = parseGo(prior.body);
-    if (!was || was.words !== words) throw new Error(`Decision ${id} was already given in other words; it can only be re-sent as it was.`);
-    if (!(now < was.until)) throw new Error(`Decision ${id} was given, and its time has passed before it reached @${unsent.join(' and @')}. Ask for the decision again.`);
-    return { decision: id, request: { id, by: prior.askedBy, question: prior.question || '' }, recipients: unsent, allRecipients: prior.to, body: prior.body, digest: prior.digest, retry: true };
-  }
+  if (prior) return retryPlan(prior, { id, words, operator: op, agents, now });
   let found = null;
   for (const a of agents) {
     const q = requests({ ...env, VIBE_HOME: a.dir }, now).find((r) => r.id === id);
@@ -306,30 +309,132 @@ function planGo({ id, text, operator }, env = process.env, now = Date.now()) {
   if (!found) throw new Error(`No decision ${id} from @${agents[0].handle} or @${agents[1].handle}.`);
   if (found.state !== 'open') throw new Error(`Decision ${id} is ${found.state}; nothing to decide.`);
   const recipients = agents.map((a) => a.handle);
-  const body = formatGo({ operator, decision: id, askedBy: found.by, recipients, text: words, now });
-  return { decision: id, request: found, recipients, allRecipients: recipients, body, digest: sha(words), retry: false };
+  const body = formatGo({ operator: op, decision: id, askedBy: found.by, recipients, text: words, now });
+  return {
+    decision: id, operator: op, request: found, recipients, allRecipients: recipients, body,
+    digest: sha(words), until: parseGo(body).until, retry: false,
+  };
 }
 
-/** What was given from here, per decision: { to, sent, body, digest, askedBy, question }. */
+/** A re-send of a go already planned from here, or a refusal. */
+function retryPlan(prior, { id, words, operator, agents, now }) {
+  const unsent = prior.to.filter((h) => !prior.sent[h]);
+  if (unsent.length === 0) throw new Error(`Decision ${id} was already decided from here, and reached both.`);
+  const was = parseGo(prior.body);
+  if (!was || was.decision !== id) throw new Error(`The record of decision ${id} here is damaged; nothing will be sent for it.`);
+  if (was.words !== words) throw new Error(`Decision ${id} was already given in other words; it can only be re-sent as it was.`);
+  if (was.operator !== operator) throw new Error(`Decision ${id} was given from @${was.operator}, not @${operator}; only @${was.operator} can re-send it.`);
+  if (pairKey(agents.map((a) => a.handle)) !== pairKey(prior.to)) {
+    throw new Error(`Decision ${id} was given to @${prior.to.join(' and @')}, but the pair watched here has changed. It is not re-sent to a different pair.`);
+  }
+  if (!(now < was.until)) throw new Error(`Decision ${id} was given, and its time has passed before it reached @${unsent.join(' and @')}. Ask for the decision again.`);
+  return {
+    decision: id, operator, request: { id, by: prior.askedBy, question: prior.question || '' },
+    recipients: unsent, allRecipients: prior.to, body: prior.body, digest: prior.digest, until: was.until, retry: true,
+  };
+}
+
+function readPlan(env, id) {
+  const p = readJson(planFile(env, id), null);
+  if (!p || p.decision !== id || typeof p.body !== 'string' || !Array.isArray(p.to)) return null;
+  return p;
+}
+
+/**
+ * What was given from here, per decision: { to, sent, body, digest, askedBy,
+ * question, operator, until }. The plan is one immutable file per decision
+ * (decisions-given/<id>.json, created exclusively); deliveries are appended to
+ * decisions-given.jsonl as each one is confirmed.
+ */
 function given(env = process.env) {
   const out = new Map();
+  let files = [];
+  try { files = fs.readdirSync(plansDir(env)); } catch { /* none yet */ }
+  for (const f of files) {
+    const m = f.match(/^(d-[0-9a-f]{8})\.json$/);
+    if (!m) continue;
+    const p = readPlan(env, m[1]);
+    if (p) out.set(p.decision, { ...p, sent: {} });
+  }
   for (const g of readJsonl(givenFile(env))) {
-    if (!ID.test(String(g.decision)) || typeof g.body !== 'string' || !Array.isArray(g.to)) continue;
     const cur = out.get(g.decision);
-    out.set(g.decision, cur ? { ...cur, sent: { ...cur.sent, ...Object.fromEntries(Object.entries(g.sent || {}).filter(([, v]) => v)) } } : { ...g, sent: { ...(g.sent || {}) } });
+    // A delivery row counts only for a planned decision and one of its recipients.
+    if (!cur || typeof g.to !== 'string' || !cur.to.includes(g.to) || !g.sent) continue;
+    cur.sent[g.to] = g.sent;
   }
   return out;
 }
 
-/** Send a planned go: one DM per recipient, independently. Records what went. */
-async function sendGo(plan, { deliver, env = process.env, now = Date.now() } = {}) {
-  const sent = {};
-  for (const to of plan.recipients) {
-    // eslint-disable-next-line no-await-in-loop
-    const r = await deliver({ to, message: plan.body, idempotencyKey: `go-${plan.decision}-${to}`.slice(0, 80) });
-    sent[to] = r && r.data && r.data.sent ? (r.data.message_id || true) : false;
+/**
+ * Persist the plan before anything is delivered, or confirm the one already
+ * persisted is this exact go. Re-checks everything that can change while the
+ * operator reads the preview: expiry, the watched pair, the operator, the
+ * request still being open, and that no other go was planned for this id in
+ * the meantime. Returns the recipients still to deliver to.
+ */
+function commitGo(plan, env, now) {
+  const id = plan.decision;
+  if (!ID.test(String(id || '')) || typeof plan.body !== 'string') throw new Error('Not a planned go.');
+  const go = parseGo(plan.body);
+  if (!go || go.decision !== id || !go.digestOk) throw new Error(`The go for ${id} is not intact; nothing sent.`);
+  if (norm(plan.operator) !== go.operator) throw new Error(`The go for ${id} names @${go.operator}, not @${norm(plan.operator)}; nothing sent.`);
+  if (!(now < go.until)) throw new Error(`Decision ${id}: the go's time passed before it was confirmed; nothing sent. Run the command again for a fresh one.`);
+  const agents = watched(env);
+  if (agents.length !== 2 || pairKey(agents.map((a) => a.handle)) !== pairKey(plan.allRecipients || plan.recipients)) {
+    throw new Error(`The pair watched here changed before the go for ${id} was confirmed; nothing sent.`);
   }
-  appendJsonl(givenFile(env), { decision: plan.decision, at: now, to: plan.allRecipients || plan.recipients, digest: plan.digest, body: plan.body, askedBy: plan.request.by, question: clip(plan.request.question, 200), sent });
+  const unsentOf = (p) => { const sent = given(env).get(id)?.sent || {}; return p.to.filter((h) => !sent[h]); };
+  const existing = readPlan(env, id);
+  if (existing) {
+    if (existing.body !== plan.body) throw new Error(`Decision ${id} was already given from here in a different go; it can only be re-sent as it was.`);
+    return unsentOf(existing);
+  }
+  if (plan.retry) throw new Error(`The record of decision ${id} here is missing; nothing re-sent.`);
+  const q = agents.map((a) => requests({ ...env, VIBE_HOME: a.dir }, now).find((r) => r.id === id)).find(Boolean);
+  if (!q || q.state !== 'open') throw new Error(`Decision ${id} is ${q ? q.state : 'gone'} now; nothing sent.`);
+  const record = {
+    decision: id, at: now, operator: go.operator, to: [...plan.allRecipients], digest: plan.digest, body: plan.body,
+    until: go.until, askedBy: plan.request.by, question: clip(plan.request.question, 200),
+  };
+  // Exclusive and whole: write a temp file, then hard-link it into place. If
+  // another `pair go` planned this id first, the link fails and that plan wins.
+  fs.mkdirSync(plansDir(env), { recursive: true, mode: 0o700 });
+  const tmp = `${planFile(env, id)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(record, null, 2), { mode: 0o600 });
+  try {
+    fs.linkSync(tmp, planFile(env, id));
+  } catch (e) {
+    if (e && e.code === 'EEXIST') {
+      const won = readPlan(env, id);
+      if (!won || won.body !== plan.body) throw new Error(`Decision ${id} was given from here in a different go just now; nothing sent.`);
+      return unsentOf(won);
+    }
+    throw e;
+  } finally {
+    try { fs.unlinkSync(tmp); } catch { /* already gone */ }
+  }
+  return [...record.to];
+}
+
+/**
+ * Send a planned go: one DM per recipient, independently. The plan is
+ * persisted before the first delivery and each delivery is recorded as soon
+ * as it is confirmed, so a crash or a throw midway leaves a record from which
+ * a retry sends the SAME body (same idempotency key per recipient) only to
+ * whoever is still unconfirmed. Returns { handle: message_id | true | false }.
+ */
+async function sendGo(plan, { deliver, env = process.env, now = Date.now(), clock = Date.now } = {}) {
+  const todo = commitGo(plan, env, now);
+  const sent = {};
+  for (const to of todo) {
+    let r = null;
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      r = await deliver({ to, message: plan.body, idempotencyKey: `go-${plan.decision}-${to}`.slice(0, 80) });
+    } catch { r = null; }
+    sent[to] = r && r.data && r.data.sent ? (r.data.message_id || true) : false;
+    if (sent[to]) appendJsonl(givenFile(env), { decision: plan.decision, to, sent: sent[to], at: clock() });
+  }
   return sent;
 }
 
