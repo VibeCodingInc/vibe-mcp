@@ -93,11 +93,24 @@ function unsentState(dir, row, session, now = Date.now()) {
   } catch { return { say: false }; }
 }
 
+function realOr(p) { try { return fs.realpathSync(p); } catch { return path.resolve(p); } }
+function ownsThisProject(owner) {
+  if (typeof owner !== 'string' || owner.trim() === '') return true;
+  return realOr(owner) === realOr(path.join(__dirname, '..'));
+}
+
 function main() {
   let input = {};
   try { input = JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); } catch {}
   const event = input.hook_event_name;
   if (!EVENTS.has(event)) return quiet();
+  // A project installed for ONE identity (`hook install --project <dir>`,
+  // arrival-hook-settings.js) names that identity's directory in its
+  // settings' env as VIBE_HOOK_IDENTITY. Any other identity's copy running
+  // there (a person's machine-wide install) stands down entirely: it records
+  // no turn and takes nothing, so a person's messages never land in an
+  // agent's project session, nor an agent's in the person's.
+  if (!ownsThisProject(process.env.VIBE_HOOK_IDENTITY)) return quiet();
   // Inside a subagent or an in-process teammate. Claude Code runs the same
   // hooks for a subagent's tool calls, and the input then carries agent_id
   // (hooks docs: "Unique identifier for the subagent or in-process teammate
@@ -464,4 +477,4 @@ function stuckNudge(input, dir) {
 }
 
 if (require.main === module) { try { main(); } catch { quiet(); } }
-module.exports = { TTL_MS, MAX, CTRL, take, personWrote, shownLine, headerLine, ago, landedReminders, openLanded, adoptStart, startReplies, LANDED_TIMES, LANDED_TTL_MS, START_ADOPT_MS, LANDED_RECEIPT_SHORT };
+module.exports = { TTL_MS, MAX, CTRL, take, ownsThisProject, personWrote, shownLine, headerLine, ago, landedReminders, openLanded, adoptStart, startReplies, LANDED_TIMES, LANDED_TTL_MS, START_ADOPT_MS, LANDED_RECEIPT_SHORT };

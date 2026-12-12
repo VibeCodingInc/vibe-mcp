@@ -246,6 +246,9 @@ class VibeMCPServer {
     // this identity already has it installed. A person's session never looks.
     if (agentAuth.isAgent()) {
       try { require('./antigravity-hook-settings').createAntigravityHookManager().refresh(); } catch {}
+      // A project-scoped Claude Code copy (hook install --project): kept
+      // current only if this identity already has one; never installs.
+      try { const s = require('./arrival-hook-settings'); if (require('fs').existsSync(s.scriptPath())) s.syncScript(); } catch {}
     }
     // The session-start hook is pinned to a version; move an installed one
     // forward so what ships in it reaches people who installed earlier. Same

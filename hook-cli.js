@@ -47,6 +47,54 @@ function workspacesOf(args) {
   return out;
 }
 
+/** `--project <dir>` / `--project=<dir>`, or null. */
+function projectOf(args) {
+  for (let i = 0; i < args.length; i++) {
+    const a = String(args[i]);
+    if (a === '--project' && i + 1 < args.length) return String(args[i + 1]);
+    if (a.startsWith('--project=')) return a.slice('--project='.length);
+  }
+  return null;
+}
+
+/** This CLI is run with an agent's identity (agent-auth.js): VIBE_AGENT_HANDLE is set. */
+function runAsAgent(env = process.env) {
+  return typeof env.VIBE_AGENT_HANDLE === 'string' && env.VIBE_AGENT_HANDLE.trim() !== '';
+}
+
+const AGENT_NEEDS_PROJECT = 'This is an agent identity (VIBE_AGENT_HANDLE is set). Its arrival hook goes into one project, never into every Claude Code session on this machine: npx slashvibe-mcp hook install --project <dir>';
+
+/**
+ * `hook <install|status|uninstall> --project <dir>`: the Claude Code arrival
+ * hook for THIS identity, in one project only (arrival-hook-settings.js,
+ * project scope). The SessionStart resurfacing is not installed there: its
+ * command does not carry an identity directory, so in an agent's project it
+ * would read the machine owner's.
+ */
+function runProject(action, dir) {
+  const manager = createArrivalHookManager({ projectDir: dir });
+  if (action === 'install') {
+    const r = manager.install();
+    process.stdout.write(r.changed
+      ? `/vibe arrival hook installed for this identity in one project only. In Claude Code sessions in that project, a message to this identity is shown at the next prompt or tool call; nothing is marked read. Any other identity's arrival hook stands down there.\n${r.path}\n`
+      : `/vibe arrival hook was already installed in that project.\n${r.path}\n`);
+    return;
+  }
+  if (action === 'uninstall') {
+    const r = manager.uninstall();
+    process.stdout.write(r.changed ? `/vibe arrival hook removed from that project.\n${r.path}\n` : `/vibe arrival hook was not installed in that project.\n${r.path}\n`);
+    return;
+  }
+  if (action === 'status') {
+    const r = manager.status();
+    process.stdout.write(r.installed ? `/vibe arrival hook is installed in that project for this identity.\n${r.path}\n${r.script}\n` : `/vibe arrival hook is not installed in that project for this identity.\n${r.path}\n`);
+    return;
+  }
+  throw new HookSettingsError('hook_command_invalid', { message: USAGE });
+}
+
+const USAGE = 'Usage: npx slashvibe-mcp hook <install|status|uninstall> [--project <dir>] [--host antigravity --workspace <dir>]';
+
 function antigravityLine(result) {
   if (result.installed) return `/vibe Antigravity arrival hook (for an agent as itself) is installed, key "${result.key}".\n${result.path}\n${result.script}\n${result.workspaces.length ? `It speaks only in: ${result.workspaces.join(', ')}\n` : ''}`;
   if (result.other) return `/vibe Antigravity arrival hook: ${result.path} has a "${result.key}" entry that does not run this identity directory's hook.\n`;
@@ -87,6 +135,9 @@ async function run(args = []) {
     await hook.main();
     return;
   }
+  const project = projectOf(args.slice(1));
+  if (project !== null) return runProject(action, project);
+  if (action === 'install' && runAsAgent()) throw new HookSettingsError('agent_needs_project', { message: AGENT_NEEDS_PROJECT });
 
   const manager = createHookSettingsManager();
   const arrivals = createArrivalHookManager();
@@ -128,9 +179,7 @@ async function run(args = []) {
     return;
   }
 
-  throw new HookSettingsError('hook_command_invalid', {
-    message: 'Usage: npx slashvibe-mcp hook <install|status|uninstall> [--host antigravity --workspace <dir>]',
-  });
+  throw new HookSettingsError('hook_command_invalid', { message: USAGE });
 }
 
-module.exports = { run };
+module.exports = { run, projectOf, runAsAgent };
