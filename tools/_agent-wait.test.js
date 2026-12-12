@@ -55,6 +55,40 @@ test('a spooled arrival is returned and claimed; a claimed one is not returned a
   assert.equal(none.data.arrived, 0, 'a row another presenter claimed was returned');
 });
 
+test('recovery reopens attempted announcements without changing claims or taking other rows', async () => {
+  asAgent(true); clean();
+  const now = Date.now();
+  put('msg_lost', { at: now - 1000 });
+  arrival.claim('msg_lost'); // The presenter crashed before delivering its output.
+  put('msg_fresh', { at: now - 500 });
+  put('msg_note', { at: now - 300, kind: 'told' });
+  arrival.claim('msg_note');
+  put('msg_old1', { at: now - 86400001 });
+  arrival.claim('msg_old1');
+  const r = await wait.handler({ recover_recent: true }, { now: () => now, noteActivity: () => {} });
+  assert.deepEqual(r.data, { waited: false, recovered: 1, ids: ['msg_lost'] });
+  assert.match(r.display, /may already have been seen/);
+  assert.match(r.display, /context of msg_lost/);
+  assert.ok(arrival.isClaimed('msg_lost'));
+  assert.ok(!arrival.isClaimed('msg_fresh'));
+  const normal = await wait.handler({ timeout_sec: 0 }, { now: () => now, noteActivity: () => {} });
+  assert.deepEqual(normal.data.ids, ['msg_fresh']);
+});
+
+test('recovery is bounded, recent first, and respects quiet and cancellation', async () => {
+  asAgent(true); clean();
+  const now = Date.now();
+  for (let i = 0; i < 4; i++) { put(`msg_r00${i}`, { at: now - i }); arrival.claim(`msg_r00${i}`); }
+  const opts = { now: () => now, noteActivity: () => {} };
+  const r = await wait.handler({ recover_recent: true }, opts);
+  assert.deepEqual(r.data.ids, ['msg_r000', 'msg_r001', 'msg_r002']);
+  const ctl = new AbortController(); ctl.abort();
+  assert.equal((await wait.handler({ recover_recent: true }, { ...opts, signal: ctl.signal })).data.cancelled, true);
+  reach.setQuiet(true);
+  try { assert.equal((await wait.handler({ recover_recent: true }, opts)).data.quiet, true); }
+  finally { reach.setQuiet(false); }
+});
+
 test('it returns as soon as something lands, not at the timeout', async () => {
   asAgent(true); clean();
   const c = fakeClock();

@@ -22,6 +22,8 @@
 'use strict';
 
 const agentAuth = require('../agent-auth');
+const fs = require('fs');
+const path = require('path');
 const arrival = require('../arrival');
 const reach = require('../reach');
 const { take } = require('../hooks/antigravity-arrival-hook.cjs');
@@ -39,9 +41,31 @@ const definition = {
     type: 'object',
     properties: {
       timeout_sec: { type: 'number', description: `How long to wait in this call, in seconds (default ${DEFAULT_SEC}, max ${MAX_SEC})` },
+      recover_recent: { type: 'boolean', description: 'Show up to three recently announced arrivals again, immediately, if an announcement may have been missed. They may already have been seen. Does not mark anything read; older messages remain in vibe_thread.' },
     },
   },
 };
+
+// A .shown marker records an attempt, not evidence that the host delivered
+// the output. Recovery is explicit and read-only: never remove a claim or
+// cause the ordinary presenters to announce the same row again.
+function recentClaimed(dir, now) {
+  let names;
+  try { names = fs.readdirSync(dir); } catch { return []; }
+  const rows = [];
+  for (const name of names) {
+    const match = /^([A-Za-z0-9_-]{4,80})\.shown$/.exec(name);
+    if (!match) continue;
+    try {
+      const row = JSON.parse(fs.readFileSync(path.join(dir, `${match[1]}.json`), 'utf8'));
+      if (!row || row.id !== match[1] || typeof row.context !== 'string' ||
+          !Number.isFinite(row.at) || row.at > now || now - row.at > 24 * 60 * 60 * 1000 ||
+          typeof row.session === 'string' || row.kind != null) continue;
+      rows.push(row);
+    } catch { /* A missing or invalid spool row is not recoverable here. */ }
+  }
+  return rows.sort((a, b) => b.at - a.at || a.id.localeCompare(b.id)).slice(0, 3);
+}
 
 /** A sleep that ends early, and quietly, when the call is cancelled. */
 function sleepFor(ms, signal) {
@@ -73,6 +97,17 @@ async function handler(args = {}, opts = {}) {
   // wait is the agent being here, not idle (presence.js cadenceFor).
   const keepFast = opts.noteActivity || (() => { try { require('../presence').noteActivity(); } catch {} });
   const dir = opts.dir || arrival.spoolDir();
+
+  if (args.recover_recent === true) {
+    if (signal && signal.aborted) return { display: 'Stopped waiting: the call was cancelled.', data: { waited: false, cancelled: true, recovered: 0 } };
+    const rows = recentClaimed(dir, now());
+    return {
+      display: rows.length
+        ? `Recent attempted announcements, shown again; they may already have been seen. Nothing is marked read.\n\n${rows.map((r) => r.context).join('\n\n')}`
+        : 'No recent attempted announcements are available on this machine. Older messages remain in vibe_thread.',
+      data: { waited: false, recovered: rows.length, ids: rows.map((r) => r.id) },
+    };
+  }
 
   const asked = Number(args.timeout_sec);
   const sec = Math.min(MAX_SEC, Math.max(0, args.timeout_sec !== undefined && args.timeout_sec !== null && Number.isFinite(asked) ? asked : DEFAULT_SEC));
