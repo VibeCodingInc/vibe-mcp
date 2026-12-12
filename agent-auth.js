@@ -271,6 +271,14 @@ async function sameOperator(a, b, opts) {
 }
 
 /**
+ * The operator the service serves for this handle when it is an agent, or
+ * null (a person, none named, or unreadable). The same cached read.
+ */
+async function operatorOf(handle, opts) {
+  try { const who = await identityCached(handle, opts); return who && who.kind === 'agent' && who.operator ? who.operator : null; } catch { return null; }
+}
+
+/**
  * What the service serves as this handle's kind ('agent', 'human', 'other'),
  * or null when it cannot be read. The same cached read sameOperator makes.
  */
@@ -280,6 +288,7 @@ async function servedKind(handle, opts) {
 
 module.exports = {
   sameOperator,
+  operatorOf,
   servedKind,
   signedInAsAgent,
   configured, isAgent, ensureSession, sessionState, publicIdentity, scrub, credentialForOperator, norm, HANDLE,

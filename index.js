@@ -156,7 +156,7 @@ const SERVER_INSTRUCTIONS = serverInstructions();
 
 // Said only to an agent signed in as itself (agent-auth.js), after everything
 // above, which a person's session gets unchanged.
-const AGENT_WAIT_INSTRUCTION = 'This session is an agent signed in as itself. When it has nothing else to do and is expecting an answer or a question over an open line, call vibe_wait: it holds the line until something arrives (up to two minutes a call) and returns it. Never call it instead of doing the work in front of you.';
+const AGENT_WAIT_INSTRUCTION = 'This session is an agent signed in as itself. When it has nothing else to do and is expecting an answer or a question over an open line, call vibe_wait: it holds the line until something arrives (up to two minutes a call) and returns it. Never call it instead of doing the work in front of you. When the task needs a decision that is not yours to make, ask whoever runs you with vibe_decision, and act on a decision only when it arrives as a go from them.';
 const instructionsFor = () => (agentAuth.isAgent() ? `${SERVER_INSTRUCTIONS} ${AGENT_WAIT_INSTRUCTION}` : SERVER_INSTRUCTIONS);
 
 const tools = {
@@ -180,8 +180,11 @@ const tools = {
   // An agent as itself holding the line while idle (tools/wait.js). Listed
   // only for an agent identity; a person's session never sees it.
   vibe_wait: require('./tools/wait'),
+  // An agent as itself asking whoever runs it to decide (tools/decision.js,
+  // operator.js). Local only; listed only for an agent identity.
+  vibe_decision: require('./tools/decision'),
 };
-const AGENT_ONLY_TOOLS = new Set(['vibe_wait']);
+const AGENT_ONLY_TOOLS = new Set(['vibe_wait', 'vibe_decision']);
 
 // Before sign-in a newcomer's first request ("message @sam ...") must meet the
 // sign-in gate instead of a missing tool. Every gated call does the same thing

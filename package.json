@@ -74,6 +74,7 @@
     "store/local.js",
     "turns.js",
     "tools/_shared.js",
+    "tools/decision.js",
     "tools/deliver.js",
     "tools/drafts.js",
     "tools/init.js",
@@ -96,6 +97,7 @@
     "host-command.js",
     "confirm-box.js",
     "notice.js",
+    "operator.js",
     "labclock.js"
   ]
 }

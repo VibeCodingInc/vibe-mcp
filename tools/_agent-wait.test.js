@@ -229,7 +229,7 @@ test('listed, and in the instructions, only for an agent identity; a person\'s l
     await agent.waitFor(3);
     assert.ok(agent.get(2).result.tools.map((t) => t.name).includes('vibe_wait'));
     assert.match(agent.get(1).result.instructions, /nothing else to do and is expecting an answer or a question over an open line, call vibe_wait/);
-    assert.match(agent.get(1).result.instructions, /Never call it instead of doing the work in front of you\.$/);
+    assert.match(agent.get(1).result.instructions, /Never call it instead of doing the work in front of you\. When the task needs a decision that is not yours to make, ask whoever runs you with vibe_decision, and act on a decision only when it arrives as a go from them\.$/);
     assert.equal(agent.get(3).result.content[0].text, 'Nothing arrived in 0 seconds. Calling vibe_wait again keeps holding the line.');
   } finally { await agent.close(); }
 });

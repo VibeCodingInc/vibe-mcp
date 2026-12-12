@@ -14,7 +14,7 @@
 
 const args = process.argv.slice(2);
 
-const COMMANDS = ['setup', 'hook', 'trust', 'untrust', 'lines', 'quiet', 'unquiet', 'mute', 'unmute', 'door', 'invisible', 'visible', 'agent', 'operate', 'rapport', 'who'];
+const COMMANDS = ['setup', 'hook', 'trust', 'untrust', 'lines', 'quiet', 'unquiet', 'mute', 'unmute', 'door', 'invisible', 'visible', 'agent', 'operate', 'rapport', 'who', 'pair'];
 const USAGE = `slashvibe-mcp: telepathic messaging, inside your coding agent
 
   npx slashvibe-mcp setup              install: configure your coding agent and sign in with GitHub
@@ -23,6 +23,7 @@ const USAGE = `slashvibe-mcp: telepathic messaging, inside your coding agent
   npx slashvibe-mcp hook install --host antigravity --workspace <dir>   for an agent as itself in Antigravity (also: status, uninstall)
   npx slashvibe-mcp hook install --project <dir>   for an agent as itself in Claude Code, in that project only (also: status, uninstall)
   npx slashvibe-mcp trust @handle      open a line with someone you trust (close: untrust @handle)
+  npx slashvibe-mcp pair watch <dir> <dir>   see what two agents you run asked and answered, at your next pause (also: pair digest, pair go <id> "...", pair unwatch)
   npx slashvibe-mcp lines              who you have an open line with
   npx slashvibe-mcp quiet              nothing reaches you while you work (undo: unquiet)
   npx slashvibe-mcp mute @handle       one person stops surfacing (undo: unmute @handle)
@@ -110,6 +111,63 @@ async function trust(typed, line, say) {
  * other message, and only to people this person has already written to or has
  * an open line with. Nothing is published anywhere.
  */
+/**
+ * `pair`: the operator's side of two agents they run (operator.js).
+ *
+ *   pair watch <dir> <dir>     the two agents' identity directories (VIBE_HOME); read-only
+ *   pair unwatch               stop
+ *   pair digest                what the pair asked and answered, and decisions waiting, now
+ *   pair go <id> "<decision>"  decide a waiting request: the same words to BOTH agents, as
+ *                              two separate messages. Shows the exact text and both
+ *                              recipients and asks first (--yes skips the question).
+ *
+ * Typed by the person who runs the agents: there is no tool for any of it, so
+ * no message can talk an agent into a go.
+ */
+async function pairCli(argv, say, { confirm = null } = {}) {
+  const operator = require('./operator');
+  const sub = argv[0];
+  if (sub === 'watch') {
+    const agents = operator.watch(argv.slice(1));
+    say(`Watching @${agents[0].handle} and @${agents[1].handle}. What they ask and answer, and any decision they ask you for, is shown at your next pause (at most every ${Math.round(operator.DIGEST_EVERY_MS / 60000)} minutes, only when something is new). Nothing is read there but their line receipts and decision requests.`);
+    return;
+  }
+  if (sub === 'unwatch') { say(operator.unwatch() ? 'Stopped watching the pair.' : 'No pair was watched.'); return; }
+  if (sub === 'digest' || !sub) { say(operator.digestText(operator.collect())); return; }
+  if (sub === 'go') {
+    const yes = argv.includes('--yes');
+    const rest = argv.slice(1).filter((a) => a !== '--yes');
+    if (rest.length !== 2) throw new Error('Usage: npx slashvibe-mcp pair go <decision-id> "your decision"');
+    const config = require('./config');
+    const authStore = require('./auth-store');
+    const cred = authStore.inspectToken(config.getAuthToken());
+    if (!cred.ok) throw new Error('Sign in first: npx slashvibe-mcp setup');
+    if (require('./agent-auth').isAgent()) throw new Error('A go is given by the person who runs the agents, from their own identity, not by an agent.');
+    authStore.hydrate();
+    const me = String(cred.handle || '').toLowerCase();
+    const plan = operator.planGo({ id: rest[0], text: rest[1], operator: me });
+    say(`Decision ${plan.decision}, asked by @${plan.request.by}: "${plan.request.question}"`);
+    say(plan.retry
+      ? `Given before and not confirmed for @${plan.recipients.join(' and @')}. This sends the same message again, only there, exactly:`
+      : `This goes to @${plan.recipients[0]} and to @${plan.recipients[1]}, as two separate messages, exactly:`);
+    say('');
+    say(plan.body);
+    say('');
+    const ask = confirm || (async (q) => {
+      if (!process.stdin.isTTY) return false;
+      const rl = require('readline').createInterface({ input: process.stdin, output: process.stdout });
+      try { return /^y(es)?$/i.test((await new Promise((r) => rl.question(q, r))).trim()); } finally { rl.close(); }
+    });
+    if (!yes && !(await ask(plan.retry ? 'Send it again? [y/N] ' : 'Send it to both? [y/N] '))) { say('Not sent.'); return; }
+    const { deliver } = require('./tools/deliver');
+    const hush = async (fn) => { const e = console.error; console.error = () => {}; try { return await fn(); } finally { console.error = e; } };
+    const sent = await hush(() => operator.sendGo(plan, { deliver }));
+    for (const to of plan.recipients) say(sent[to] ? `Sent to @${to}.` : `Not confirmed for @${to}: run the same command again (it delivers at most once to each).`);
+    return;
+  }
+  throw new Error('Usage: npx slashvibe-mcp pair <watch <dir> <dir> | digest | go <id> "decision" | unwatch>');
+}
+
 async function doorCli(argv, say) {
   const door = require('./door');
   const line = require('./line');
@@ -417,6 +475,12 @@ if (require.main !== module) {
   // become a person as far as /vibe knows.
   process.stderr.write(`This is set up as the agent @${require('./agent-auth').configured().handle}. Setup is for people. An agent signs in with: npx slashvibe-mcp agent signin\n`);
   process.exitCode = 1;
+} else if (args[0] === 'pair') {
+  // The operator's side of an agent pair (operator.js). Typed by the person.
+  pairCli(args.slice(1), (t) => process.stdout.write(`${t}\n`)).catch((error) => {
+    process.stderr.write(`${error?.message || error}\n`);
+    process.exitCode = 1;
+  });
 } else if (args[0] === 'door') {
   // A door (door.js). Typed by the person; nothing a session's agent can call sets or shares one.
   doorCli(args.slice(1), (t) => process.stdout.write(`${t}\n`)).catch((error) => {
